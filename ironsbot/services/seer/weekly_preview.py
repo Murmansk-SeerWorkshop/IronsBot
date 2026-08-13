@@ -12,7 +12,7 @@ DEFAULT_WEEKLY_PREVIEW_SOURCE_URL = (
     "https://github.com/Murmansk-SeerWorkshop/seer-unity-preview-img-dumper"
 )
 WEEKLY_PREVIEW_MIRROR_URL = (
-    "https://cdn.jsdelivr.net/gh/Murmansk-Seer/"
+    "https://cdn.jsdelivr.net/gh/Murmansk-SeerWorkshop/"
     "seer-unity-preview-img-dumper@main/img/preview.png"
 )
 
