@@ -106,7 +106,8 @@ def build_bilibili_components(  # noqa: PLR0913 - explicit composition dependenc
         fetch_detail=partial(fetch_bili_dynamic_detail, http_clients.origin),
         spawn=task_owner.create,
         image_collage=ImageCollageService(
-            partial(fetch_collage_image, http_clients.origin), render_adaptive_collage
+            partial(fetch_collage_image, http_clients.origin),
+            render_adaptive_collage,
         ),
     )
     return BilibiliComponents(
