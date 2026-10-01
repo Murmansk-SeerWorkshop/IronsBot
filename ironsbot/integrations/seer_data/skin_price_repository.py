@@ -28,11 +28,14 @@ if TYPE_CHECKING:
     from sqlmodel import Session
 
 
-def load_skin_details(session: Session, *, resource_id: int) -> SkinDetails | None:
+def load_skin_details(
+    session: Session, *, resource_id: int, skin_id: int | None = None
+) -> SkinDetails | None:
     try:
-        model = session.exec(
-            select(PetSkinORM).where(PetSkinORM.resource_id == resource_id)
-        ).first()
+        query = select(PetSkinORM).where(PetSkinORM.resource_id == resource_id)
+        if skin_id is not None:
+            query = query.where(PetSkinORM.id == skin_id)
+        model = session.exec(query).first()
         if model is None:
             return None
         series_name = "无"
