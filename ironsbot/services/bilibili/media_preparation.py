@@ -96,6 +96,11 @@ class _Preparation:
                         phase = "decode"
                         await asyncio.to_thread(self.collage.inspect_animation, content)
                 except (ImageCollageError, TimeoutError, ConnectionError) as error:
+                    if (
+                        content is not None
+                        and getattr(error, "size_bytes", None) is None
+                    ):
+                        vars(error)["size_bytes"] = len(content)
                     reason = (
                         error.diagnostic_code
                         if isinstance(error, ImageCollageError)
@@ -140,7 +145,7 @@ class _Preparation:
         if self.combine:
             images = tuple(dict.fromkeys(images))
         prepared = (
-            await self.collage.prepare_bytes(images)
+            await self.collage.prepare_bytes(images, avoid_growth=True)
             if self.combine and len(images) > 1
             else tuple(_original_image(image) for image in images)
         )
