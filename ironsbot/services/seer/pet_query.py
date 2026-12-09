@@ -235,6 +235,7 @@ class PetQueryService:
             text=text,
             image=image_data,
             image_error=image_error,
+            complete=True,
         )
 
     def _image_resource_id(
@@ -311,7 +312,10 @@ class PetQueryService:
             pet_name,
             len(image),
         )
-        return QueryReply(image=image)
+        return QueryReply(
+            image=image,
+            complete=True,
+        )
 
     @staticmethod
     def _image_choices(
