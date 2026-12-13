@@ -738,6 +738,7 @@ async def test_monitor_registers_before_spawning_and_releases_failed_claim(
     service.targets = cast(
         "Any",
         SimpleNamespace(
+            account_names=service.targets.account_names,
             category_config_for_uid=lambda _uid: None,
             suppress_patterns_for_uid=lambda _uid: [],
             push_targets_for_dynamic=lambda _uid, **_kw: targets(target),

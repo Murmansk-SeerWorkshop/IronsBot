@@ -11,8 +11,13 @@ from ironsbot.integrations.storage.sqlite import (
     SqliteMigration,
     ensure_sqlite_columns,
 )
+from ironsbot.services.bilibili.accounts import verified_public_name
 from ironsbot.services.bilibili.dynamic_history import DynamicHistoryRecord
-from ironsbot.services.bilibili.parser import dynamic_id
+from ironsbot.services.bilibili.parser import (
+    dynamic_id,
+    item_author_mid,
+    item_author_name,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -79,6 +84,13 @@ _MIGRATIONS = (
     SqliteMigration(2, callback=_ensure_delivery_claim_columns),
     SqliteMigration(3, callback=_ensure_summary_columns),
     SqliteMigration(4, callback=_ensure_summary_columns),
+    SqliteMigration(
+        5,
+        (
+            "CREATE TABLE IF NOT EXISTS public_account_names ("
+            "uid INTEGER PRIMARY KEY, name TEXT NOT NULL, observed_at REAL NOT NULL)",
+        ),
+    ),
 )
 
 
@@ -114,6 +126,41 @@ class SqliteBiliDynamicHistoryStore:
             migrations=_MIGRATIONS,
             row_factory=sqlite3.Row,
         )
+
+    def public_account_name(self, uid: int) -> tuple[str, float] | None:
+        try:
+            with self._database.connect() as conn:
+                row = conn.execute(
+                    "SELECT name, observed_at FROM public_account_names WHERE uid=?",
+                    (uid,),
+                ).fetchone()
+            if row is not None:
+                return str(row["name"]), float(row["observed_at"])
+        except sqlite3.Error as error:
+            _LOGGER.warning(
+                "Bilibili public name read failed: %s", type(error).__name__
+            )
+        for record in self.list(uid=uid, limit=10):
+            if item_author_mid(record.item) == uid and (
+                name := verified_public_name(uid, item_author_name(record.item))
+            ):
+                return name, float(record.pub_ts)
+        return None
+
+    def save_public_account_name(self, uid: int, name: str, observed_at: float) -> None:
+        try:
+            with self._database.connect() as conn:
+                conn.execute(
+                    "INSERT INTO public_account_names (uid, name, observed_at) "
+                    "VALUES (?, ?, ?) ON CONFLICT(uid) DO UPDATE SET "
+                    "name=excluded.name, observed_at=excluded.observed_at "
+                    "WHERE excluded.observed_at > public_account_names.observed_at",
+                    (uid, name, observed_at),
+                )
+        except sqlite3.Error as error:
+            _LOGGER.warning(
+                "Bilibili public name write failed: %s", type(error).__name__
+            )
 
     def get_checkpoints(self) -> dict[int, int]:
         try:

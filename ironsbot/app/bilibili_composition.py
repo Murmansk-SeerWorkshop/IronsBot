@@ -13,7 +13,6 @@ from ironsbot.integrations.configured_targets.bilibili import (
     build_bili_configured_targets,
 )
 from ironsbot.integrations.http.bilibili import (
-    fetch_bili_account_name,
     fetch_bili_dynamic_detail,
     fetch_bili_feed,
     poll_bili_login_qr,
@@ -89,6 +88,19 @@ def build_bilibili_components(  # noqa: PLR0913 - explicit composition dependenc
         principal_for=identity_principals.conversation_principal,
     )
     routes = private_routes or _private_routes(settings)
+    history = SqliteBiliDynamicHistoryStore(
+        data_dir / "dynamic_history.sqlite",
+        settings.bilibili.storage.history_max_items,
+    )
+
+    async def fetch_names(uids: list[int]) -> dict[int, str]:
+        observations = await fetch_live_status(http_clients.origin, uids)
+        return {
+            uid: observation.name
+            for uid, observation in observations.items()
+            if observation.uid == uid
+        }
+
     service = BilibiliService(
         config=settings.bilibili,
         targets=BiliTargetService(
@@ -100,14 +112,15 @@ def build_bilibili_components(  # noqa: PLR0913 - explicit composition dependenc
             ),
             preferences,
             subscriptions,
-            BiliAccountNames(partial(fetch_bili_account_name, http_clients.origin)),
+            BiliAccountNames(
+                fetch_names=fetch_names,
+                load_name=history.public_account_name,
+                save_name=history.save_public_account_name,
+            ),
             private_routes=routes,
         ),
         cookie_store=cookie_store,
-        history=SqliteBiliDynamicHistoryStore(
-            data_dir / "dynamic_history.sqlite",
-            settings.bilibili.storage.history_max_items,
-        ),
+        history=history,
         fetch_feed=partial(fetch_bili_feed, http_clients.origin),
         fetch_detail=partial(fetch_bili_dynamic_detail, http_clients.origin),
         spawn=task_owner.create,

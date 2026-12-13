@@ -224,6 +224,10 @@ class BiliLiveMonitor:
                     self.store.save(account)
                     success = False
                     continue
+                if observation.uid == uid:
+                    self.service.targets.account_names.observe(
+                        uid, observation.name, now
+                    )
                 self._observe(account, observation, now)
         return success
 
