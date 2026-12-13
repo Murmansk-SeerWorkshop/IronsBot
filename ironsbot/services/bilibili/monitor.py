@@ -17,6 +17,7 @@ from ironsbot.services.bilibili.checkpoints import (
 from ironsbot.services.bilibili.parser import (
     dynamic_id,
     item_author_mid,
+    item_author_name,
     target_dynamics_from_response,
 )
 from ironsbot.services.bilibili.push import (
@@ -161,6 +162,15 @@ def _log_non_delivery_decision(
     )
 
 
+def _observe_dynamic_name(
+    service: BilibiliService, item: dict[str, Any], expected_uid: int, pub_ts: int
+) -> int:
+    uid = item_author_mid(item)
+    if uid == expected_uid and pub_ts > 0:
+        service.targets.account_names.observe(uid, item_author_name(item), pub_ts)
+    return uid
+
+
 async def _push_new_dynamics(
     service: BilibiliService,
     valid_dynamics: list[DynamicItem],
@@ -177,7 +187,9 @@ async def _push_new_dynamics(
     for pub_ts, feed_item in valid_dynamics:
         item = await service.resolve_dynamic_item(feed_item, cookie=cookie)
         service.observe_live_preview(item)
-        author_mid = item_author_mid(item)
+        author_mid = _observe_dynamic_name(
+            service, item, item_author_mid(feed_item), pub_ts
+        )
         category_config = service.targets.category_config_for_uid(author_mid)
         categories = classify_dynamic(item, category_config)
         snapshot = build_dynamic_history_snapshot_for_item(

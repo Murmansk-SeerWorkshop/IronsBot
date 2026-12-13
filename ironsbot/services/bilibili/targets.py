@@ -289,7 +289,7 @@ class BiliTargetService:
         if uid is None or self.mode_for_uid(conversation, uid) is None:
             return None
         config = self.category_config_for_uid(uid)
-        title = f"📺【{self.account_display_name(uid)} 推送设置】"
+        title = f"📺【{self.account_display_name(uid) or f'UID {uid}'} 推送设置】"
         options = [
             *[
                 PushSubscriptionOption(
@@ -477,9 +477,8 @@ class BiliTargetService:
         if rule is None:
             lines.append("当前会话未开启 B站推送。")
             return "\n".join(lines)
-        if error := await self.prepare_account_names(conversation):
-            lines.append(error)
-            return "\n".join(lines)
+        if warning := await self.prepare_subscription_labels(conversation):
+            lines.append(warning)
 
         unsubscribed = self.unsubscribe_store.unsubscribed_keys(conversation)
         scope = "当前群" if conversation.kind == "group" else "当前私聊"
@@ -497,9 +496,7 @@ class BiliTargetService:
             if self._category_muted(conversation, uid, LIVE_PREVIEW_CATEGORY):
                 muted.append("直播预告")
             td_text = f"，已退订：{'、'.join(muted)}" if muted else ""
-            account_name = self.account_names.name_for_uid(uid)
-            if account_name is None:
-                return "\n".join([*lines, ACCOUNT_NAMES_UNAVAILABLE])
+            account_name = self.account_display_name(uid) or f"UID {uid}"
             lines.append(f"- {account_name}：{mode_display}{td_text}")
         manager = "群主/管理员可发送" if conversation.kind == "group" else "可发送"
         lines.append(f"{manager}：B站推送模式 <账号别名|公开昵称|UID> <内容|链接|默认>")
@@ -532,8 +529,7 @@ class BiliTargetService:
                 .unique_value
             )
         if uid is None:
-            if error := await self.prepare_account_names(conversation):
-                return error
+            error = await self.prepare_account_names(conversation)
             uid = (
                 self.account_names.public_name_alias_lookup(
                     rule.uids,
@@ -541,6 +537,8 @@ class BiliTargetService:
                 .resolve_alias(account_ref)
                 .unique_value
             )
+            if uid is None and error is not None:
+                return error
         if uid is None or self.mode_for_uid(conversation, uid) is None:
             return "❌ 当前会话没有订阅该 B站账号。\n可发送“B站账号”查看当前会话订阅。"
 
@@ -557,8 +555,8 @@ class BiliTargetService:
         effective_display = self.mode_display_for_uid(conversation, uid)
         scope = "当前群" if conversation.kind == "group" else "当前私聊"
         await self.account_names.refresh([uid])
-        account_name = self.account_names.name_for_uid(uid)
-        account_text = f"“{account_name}”" if account_name else ""
+        account_name = self.account_display_name(uid) or f"UID {uid}"
+        account_text = f"“{account_name}”"
         if mode is None:
             return (
                 f"已恢复{scope} B站账号{account_text}的默认推送方式。\n"
@@ -688,10 +686,7 @@ class BiliTargetService:
         return bili_push_subscription_label(uid, self.account_display_name(uid))
 
     def account_display_name(self, uid: int) -> str | None:
-        configured = self.category_config_for_uid(uid)
-        return self.account_names.name_for_uid(uid) or (
-            configured.label if configured is not None else None
-        )
+        return self.account_names.name_for_uid(uid)
 
 
 def _push_mode_usage() -> str:
