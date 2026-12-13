@@ -209,6 +209,41 @@ def test_bili_account_names_resolve_only_public_account_name() -> None:
     assert lookup.resolve_alias("火火").is_empty
 
 
+@pytest.mark.asyncio
+async def test_bili_public_names_persist_and_reject_stale_or_invalid_updates(
+    tmp_path: Path,
+) -> None:
+    from ironsbot.integrations.storage.bilibili_history import (
+        SqliteBiliDynamicHistoryStore,
+    )
+
+    uid = FIRE_BILI_UID
+    history = SqliteBiliDynamicHistoryStore(tmp_path / "history.sqlite", 100)
+    calls: list[list[int]] = []
+
+    async def fetch(uids: list[int]) -> dict[int, str]:
+        calls.append(uids)
+        return {uid: "公开昵称", uid + 1: f"UID {uid + 1}", uid + 2: "非请求账号"}
+
+    names = accounts.BiliAccountNames(
+        fetch_names=fetch,
+        load_name=history.public_account_name,
+        save_name=history.save_public_account_name,
+        clock=lambda: 1000,
+    )
+    assert not await names.refresh([uid, uid + 1, uid])
+    assert not await names.refresh([uid + 1])
+    assert calls == [[uid, uid + 1]]
+    assert names.name_for_uid(uid + 2) is None
+
+    names.observe(uid, "新昵称", 1200)
+    names.observe(uid, "旧动态里的昵称", 1100)
+    names.observe(uid, "", 1300)
+    restored = accounts.BiliAccountNames(load_name=history.public_account_name)
+    assert restored.name_for_uid(uid) == "新昵称"
+    assert restored.name_for_uid(uid + 1) is None
+
+
 def test_bili_account_alias_lookups_preserve_ambiguous_public_names() -> None:
     other_uid = FIRE_BILI_UID + 1
     account_names = accounts.BiliAccountNames(
@@ -707,6 +742,9 @@ async def test_bili_account_summary_and_push_mode_update_use_target_service(
     assert "当前群订阅：" in summary
     assert "默认（内容）" in summary
     assert "账号库：" not in summary
+    assert f"B站动态：{FIRE_BILI_ACCOUNT_NAME}" in {
+        option.label for option in service.subscription_options(_group(987654321))
+    }
 
     result = await service.update_push_mode(
         _group(987654321),
@@ -714,6 +752,7 @@ async def test_bili_account_summary_and_push_mode_update_use_target_service(
         "链接",
     )
     assert "推送模式：链接" in result
+    assert FIRE_BILI_ACCOUNT_NAME in result
     assert "已自定义（链接）" in result
     assert service.mode_for_uid(_group(987654321), FIRE_BILI_UID) == "link"
 
@@ -847,7 +886,7 @@ async def test_private_account_summary_and_push_mode_use_current_user_only(
 
 
 @pytest.mark.asyncio
-async def test_bili_account_summary_does_not_fall_back_to_numeric_uid(
+async def test_bili_account_summary_falls_back_to_numeric_uid(
     tmp_path: Path,
 ) -> None:
     service = _target_service(
@@ -858,5 +897,5 @@ async def test_bili_account_summary_does_not_fall_back_to_numeric_uid(
 
     summary = await service.account_summary(_group(987654321))
 
-    assert "暂时无法获取" in summary
-    assert str(DEFAULT_BILI_ACCOUNT_UID) not in summary
+    assert "暂时无法刷新部分" in summary
+    assert str(DEFAULT_BILI_ACCOUNT_UID) in summary
