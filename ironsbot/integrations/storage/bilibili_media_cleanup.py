@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ironsbot.services.bilibili.delivery_ledger import MediaCleanupResult
+from ironsbot.services.bilibili.revisions import REVISION_RETENTION, revision_meta
 
 if TYPE_CHECKING:
     import sqlite3
@@ -100,7 +101,7 @@ def _predecessor(entry: dict[str, Any]) -> str | None:
     return previous or None
 
 
-def _references(db: sqlite3.Connection, now: float, retention: int) -> set[str]:
+def _active_deliveries(db: sqlite3.Connection, now: float) -> set[str]:
     sending = {
         row[0]
         for row in db.execute(
@@ -114,6 +115,27 @@ def _references(db: sqlite3.Connection, now: float, retention: int) -> set[str]:
             "SELECT id FROM delivery_executions WHERE expires>?", (now,)
         )
     )
+    # An original stops being deliverable after one day, but its exact images
+    # can still be the only basis for a later comparison or an unflushed edit.
+    if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='dynamic_revision_heads'"
+    ).fetchone():
+        for source_id, key in db.execute(
+            "SELECT id,delivery_key FROM dynamic_revision_heads WHERE pub_ts>?",
+            (now - REVISION_RETENTION,),
+        ):
+            protected.update((source_id, key))
+        for (pending,) in db.execute(
+            "SELECT item FROM dynamic_revision_events WHERE registered=0 AND pub_ts>?",
+            (now - REVISION_RETENTION,),
+        ):
+            if previous := _predecessor({"item": json.loads(pending)}):
+                protected.add(previous)
+    return protected
+
+
+def _protected_ids(db: sqlite3.Connection, now: float, retention: int) -> set[str]:
+    protected = _active_deliveries(db, now)
     predecessors = {}
     for dynamic_id, created, payload in db.execute(
         "SELECT id,created,payload FROM deliveries"
@@ -131,7 +153,10 @@ def _references(db: sqlite3.Connection, now: float, retention: int) -> set[str]:
         ):
             message = "Invalid delivery timestamp"
             raise ValueError(message)
-        if created + retention >= now and published + retention >= now:
+        if revision_meta(entry["item"]).get("key") == dynamic_id:
+            if published + REVISION_RETENTION > now:
+                protected.add(dynamic_id)
+        elif created + retention >= now and published + retention >= now:
             protected.add(dynamic_id)
     # Active revisions can still need their predecessors after publication expiry.
     pending = list(protected)
@@ -140,6 +165,11 @@ def _references(db: sqlite3.Connection, now: float, retention: int) -> set[str]:
         if previous and previous not in protected:
             protected.add(previous)
             pending.append(previous)
+    return protected
+
+
+def _references(db: sqlite3.Connection, now: float, retention: int) -> set[str]:
+    protected = _protected_ids(db, now, retention)
     result = set()
     for table, decode in (
         ("media_manifests", _digests),

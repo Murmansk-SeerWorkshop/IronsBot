@@ -11,7 +11,8 @@ from urllib.parse import urlsplit
 from .parser import dynamic_body_hydration_reason, dynamic_content, dynamic_image_urls
 
 REVISION_META = "_ironsbot_edit"
-REVISION_RETENTION = 24 * 60 * 60
+FIRST_DELIVERY_RETENTION = 24 * 60 * 60
+REVISION_RETENTION = 7 * FIRST_DELIVERY_RETENTION
 
 
 def revision_meta(item: dict[str, Any]) -> dict[str, Any]:
