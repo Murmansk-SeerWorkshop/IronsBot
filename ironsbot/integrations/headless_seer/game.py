@@ -589,6 +589,21 @@ class SeerGame:
         )
         return _rank_entries(body)
 
+    async def get_cost_mode_vote(
+        self, adjust_type: int, sub_key: int, pet_count: int
+    ) -> list[RankEntry]:
+        """读取大师票选热度，轮次及候选数由当前投票配置提供。"""
+        key = {1: 264, 2: 265}.get(adjust_type)
+        if key is None or sub_key <= 0 or pet_count < 0:
+            raise ValueError("Invalid cost mode vote parameters")
+        _head, body = await self.send_and_wait(
+            COMMAND_ID.GET_DAILY_RANK_INFO,
+            DailyRankParam(
+                key=key, sub_key=sub_key, start=0, end=max(9, pet_count - 1)
+            ),
+        )
+        return _rank_entries(body)
+
     async def get_peak_suit_rank(
         self, sub_key: int, peak_type: PeakType
     ) -> list[PeakItemData]:
