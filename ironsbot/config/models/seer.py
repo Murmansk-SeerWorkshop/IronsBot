@@ -18,9 +18,8 @@ from ironsbot.config.qq_references import (  # noqa: TC001 - Pydantic resolves a
     QQReferenceList,
 )
 from ironsbot.core.commands import NormalizedStringList, string_list
+from ironsbot.core.project_defaults import default_value
 from ironsbot.core.rank_exclusions import (
-    DEFAULT_RANK_EXCLUSION_USER_IDS_BY_RANK,
-    DEFAULT_TAOMEE_INTERNAL_USER_IDS,
     RANK_EXCLUSION_SUPPORTED_KEYS,
 )
 from ironsbot.core.seer_ids import PLAYER_ID_MAX, PLAYER_ID_MIN
@@ -30,6 +29,7 @@ from ironsbot.core.time import (
 )
 
 from . import seer_lucky
+from .seer_rank_refresh import RankPageRefreshConfig, normalize_int_mapping
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -59,53 +59,16 @@ TEAM_SECTION_KEYS: tuple[str, ...] = (
     "logo",
     "text",
 )
-RANK_PAGE_REFRESH_TIME_ERROR = (
-    "seer.rank.page_refresh.times must contain daily HH:MM:SS times"
-)
 LOCAL_RANK_REFRESH_TIME_ERROR = "seer.local_rank.time must use HH:MM:SS"
-RANK_PAGE_REFRESH_INTERVAL_OFFSET_ERROR = (
-    "seer.rank.page_refresh.interval_offset_minutes must be smaller than "
-    "interval_minutes"
-)
-RANK_PAGE_REFRESH_PAGES_PER_RUN_MIN_ERROR = (
-    "seer.rank.page_refresh.pages_per_run_min must not be greater than pages_per_run"
-)
-RANK_PAGE_REFRESH_ACTIVE_TIME_ERROR = (
-    "seer.rank.page_refresh active_start/active_end must be HH:MM:SS times"
-)
-RANK_PAGE_REFRESH_ACTIVE_PAIR_ERROR = (
-    "seer.rank.page_refresh.active_start and active_end must be configured together"
-)
 PLAYER_RANK_LOOKUP_TIMEOUT_ERROR = "player lookup total timeout must cover one page"
 TEAM_RESOURCE_TIME_ERROR = "seer.team_resource.times must contain daily HH:MM:SS times"
 PLAYER_ACCOUNT_NAME_ERROR = "seer.player_accounts name must not be empty"
 PLAYER_ACCOUNT_ALIASES_ERROR = (
     "seer.player_accounts aliases must not contain empty values"
 )
-DEFAULT_RANK_PAGE_REFRESH_TIMES = (
-    "01:15:00",
-    "01:45:00",
-    "02:15:00",
-    "02:45:00",
-    "03:15:00",
-    "03:45:00",
-    "04:15:00",
-    "04:45:00",
-)
-DEFAULT_RANK_PAGE_REFRESH_KEYS = (
-    "图鉴积分",
-    "成就点数",
-    "精灵图鉴",
-    "皮肤图鉴",
-    "套装图鉴",
-    "部件图鉴",
-    "座驾图鉴",
-    "刻印图鉴",
-    "群星牌",
-    "竞技段位",
-    "狂野段位",
-    "专家段位",
-    "大师段位",
+DEFAULT_RANK_PAGE_REFRESH_TIMES = tuple(default_value("seer.rank.page_refresh.times"))
+DEFAULT_RANK_PAGE_REFRESH_KEYS = tuple(
+    default_value("seer.rank.page_refresh.rank_keys")
 )
 MAX_RANK_DISPLAY_LIMIT = 100
 RANK_EXCLUSION_USER_ID_ERROR = "seer.rank.exclusions user IDs must be positive"
@@ -224,64 +187,107 @@ def _validate_sqlite_path(value: Path) -> Path:
 SQLitePath = Annotated[Path, AfterValidator(_validate_sqlite_path)]
 
 
-def _normalize_int_mapping(value: object) -> object:
-    if value is None:
-        return {}
-    if not isinstance(value, dict):
-        return value
-    return {str(key).strip(): int(number) for key, number in value.items()}
-
-
 class PlayerBindingConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
-    change_cooldown_days: int = Field(default=3, ge=0)
-    allow_unbound_numeric_queries: StrictBool = True
-    allow_unbound_alias_queries: StrictBool = True
-    allow_unbound_member_queries: StrictBool = False
-    allow_others_superuser_bound_shortcuts: StrictBool = False
+    change_cooldown_days: int = Field(
+        default=default_value("seer.player.binding.change_cooldown_days"), ge=0
+    )
+    allow_unbound_numeric_queries: StrictBool = default_value(
+        "seer.player.binding.allow_unbound_numeric_queries"
+    )
+    allow_unbound_alias_queries: StrictBool = default_value(
+        "seer.player.binding.allow_unbound_alias_queries"
+    )
+    allow_unbound_member_queries: StrictBool = default_value(
+        "seer.player.binding.allow_unbound_member_queries"
+    )
+    allow_others_superuser_bound_shortcuts: StrictBool = default_value(
+        "seer.player.binding.allow_others_superuser_bound_shortcuts"
+    )
 
 
 class PlayerQueryLimitsConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
-    enabled: bool = True
-    bound_default_daily_limit: int = Field(default=60, ge=0)
-    bound_other_daily_limit: int = Field(default=60, ge=0)
-    unbound_daily_limit: int = Field(default=30, ge=0)
-    superuser_bypass: bool = True
+    enabled: bool = default_value("seer.player.query_limits.enabled")
+    bound_default_daily_limit: int = Field(
+        default=default_value("seer.player.query_limits.bound_default_daily_limit"),
+        ge=0,
+    )
+    bound_other_daily_limit: int = Field(
+        default=default_value("seer.player.query_limits.bound_other_daily_limit"), ge=0
+    )
+    unbound_daily_limit: int = Field(
+        default=default_value("seer.player.query_limits.unbound_daily_limit"), ge=0
+    )
+    superuser_bypass: bool = default_value("seer.player.query_limits.superuser_bypass")
 
 
 class PlayerRequestProtectionConfig(BaseModel):
     """Serialize live player lookups and pause briefly after disconnects."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
-    enabled: bool = True
-    max_queued_queries: int = Field(default=3, ge=0)
-    base_request_interval_seconds: float = Field(default=1.2, ge=0)
-    disconnect_pause_seconds: float = Field(default=60.0, ge=0)
-    repeat_disconnect_window_seconds: float = Field(default=600.0, ge=0)
-    repeat_disconnect_pause_seconds: float = Field(default=300.0, ge=0)
-    superuser_priority: bool = True
-    superuser_bypass_pause: bool = True
+    enabled: bool = default_value("seer.player.request_protection.enabled")
+    max_queued_queries: int = Field(
+        default=default_value("seer.player.request_protection.max_queued_queries"), ge=0
+    )
+    base_request_interval_seconds: float = Field(
+        default=default_value(
+            "seer.player.request_protection.base_request_interval_seconds"
+        ),
+        ge=0,
+    )
+    disconnect_pause_seconds: float = Field(
+        default=default_value(
+            "seer.player.request_protection.disconnect_pause_seconds"
+        ),
+        ge=0,
+    )
+    repeat_disconnect_window_seconds: float = Field(
+        default=default_value(
+            "seer.player.request_protection.repeat_disconnect_window_seconds"
+        ),
+        ge=0,
+    )
+    repeat_disconnect_pause_seconds: float = Field(
+        default=default_value(
+            "seer.player.request_protection.repeat_disconnect_pause_seconds"
+        ),
+        ge=0,
+    )
+    superuser_priority: bool = default_value(
+        "seer.player.request_protection.superuser_priority"
+    )
+    superuser_bypass_pause: bool = default_value(
+        "seer.player.request_protection.superuser_bypass_pause"
+    )
 
 
 class PlayerBackgroundRefreshConfig(BaseModel):
     """Optional prefetch after a successful player lookup."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
-    enabled: bool = False
-    cache_ttl_seconds: float = Field(default=300.0, gt=0)
+    enabled: bool = default_value("seer.player.background_refresh.enabled")
+    cache_ttl_seconds: float = Field(
+        default=default_value("seer.player.background_refresh.cache_ttl_seconds"), gt=0
+    )
 
 
 class PlayerQueryConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
-    timeout_seconds: float = Field(default=30, gt=0)
-    detail_timeout_seconds: float = Field(default=90, gt=0)
-    sections: list[str] = Field(default_factory=lambda: list(PLAYER_SECTION_KEYS))
+    timeout_seconds: float = Field(
+        default=default_value("seer.player.timeout_seconds"), gt=0
+    )
+    detail_timeout_seconds: float = Field(
+        default=default_value("seer.player.detail_timeout_seconds"), gt=0
+    )
+    sections: list[str] = Field(
+        default_factory=lambda: default_value("seer.player.sections")
+    )
     binding: PlayerBindingConfig = Field(default_factory=PlayerBindingConfig)
     query_limits: PlayerQueryLimitsConfig = Field(
         default_factory=PlayerQueryLimitsConfig
@@ -309,10 +315,14 @@ class PlayerQueryConfig(BaseModel):
 
 
 class TeamQueryConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
-    timeout_seconds: float = Field(default=20, gt=0)
-    sections: list[str] = Field(default_factory=lambda: ["basic", "resource", "text"])
+    timeout_seconds: float = Field(
+        default=default_value("seer.team.timeout_seconds"), gt=0
+    )
+    sections: list[str] = Field(
+        default_factory=lambda: default_value("seer.team.sections")
+    )
 
     @field_validator("sections", mode="before")
     @classmethod
@@ -330,114 +340,37 @@ class TeamQueryConfig(BaseModel):
 
 
 class MintmarkQueryConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
-    merge_connected: bool = True
-
-
-class RankPageRefreshConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    enabled: bool = True
-    target_limit: int = Field(default=50000, ge=1)
-    target_limits: dict[str, int] = Field(default_factory=dict)
-    score_cutoffs: dict[str, int] = Field(
-        default_factory=lambda: {"群星牌": 1000},
-    )
-    stale_age_weight: float = Field(default=0.08, ge=0)
-    stale_age_max_multiplier: float = Field(default=5.0, ge=1)
-    page_size: int = Field(default=100, ge=1)
-    pages_per_run: int = Field(default=10, ge=1)
-    pages_per_run_min: int = Field(default=0, ge=0)
-    interval_minutes: int = Field(default=0, ge=0, le=59)
-    interval_offset_minutes: int = Field(default=0, ge=0, le=59)
-    interval_offset_seconds: int = Field(default=0, ge=0, le=59)
-    schedule_jitter_seconds: int = Field(default=0, ge=0)
-    request_interval_seconds: float = Field(default=0.0, ge=0)
-    request_jitter_seconds: float = Field(default=0.0, ge=0)
-    active_start: str = ""
-    active_end: str = ""
-    times: list[str] = Field(
-        default_factory=lambda: list(DEFAULT_RANK_PAGE_REFRESH_TIMES)
-    )
-    rank_keys: NormalizedStringList = Field(
-        default_factory=lambda: list(DEFAULT_RANK_PAGE_REFRESH_KEYS)
-    )
-    refresh_stale_after_hours: int = Field(default=24, ge=0)
-
-    @field_validator("times", mode="before")
-    @classmethod
-    def normalize_times(cls, value: object) -> object:
-        return [
-            normalize_daily_time_with_seconds(
-                item,
-                error_message=RANK_PAGE_REFRESH_TIME_ERROR,
-            )
-            for item in split_daily_time_values(
-                value,
-                error_message=RANK_PAGE_REFRESH_TIME_ERROR,
-            )
-        ]
-
-    @field_validator("active_start", "active_end", mode="before")
-    @classmethod
-    def normalize_active_time(cls, value: object) -> str:
-        if value is None:
-            return ""
-        text = str(value).strip()
-        if not text:
-            return ""
-        return normalize_daily_time_with_seconds(
-            text,
-            error_message=RANK_PAGE_REFRESH_ACTIVE_TIME_ERROR,
-        )
-
-    @field_validator("target_limits", mode="before")
-    @classmethod
-    def normalize_target_limits(cls, value: object) -> object:
-        return _normalize_int_mapping(value)
-
-    @field_validator("target_limits")
-    @classmethod
-    def validate_target_limits(cls, value: dict[str, int]) -> dict[str, int]:
-        return {key: limit for key, limit in value.items() if key and limit >= 1}
-
-    @field_validator("score_cutoffs", mode="before")
-    @classmethod
-    def normalize_score_cutoffs(cls, value: object) -> object:
-        return _normalize_int_mapping(value)
-
-    @field_validator("score_cutoffs")
-    @classmethod
-    def validate_score_cutoffs(cls, value: dict[str, int]) -> dict[str, int]:
-        return {key: score for key, score in value.items() if key and score >= 1}
-
-    @model_validator(mode="after")
-    def validate_interval_offset(self) -> RankPageRefreshConfig:
-        if (
-            self.interval_minutes > 0
-            and self.interval_offset_minutes >= self.interval_minutes
-        ):
-            raise ValueError(RANK_PAGE_REFRESH_INTERVAL_OFFSET_ERROR)
-        if self.pages_per_run_min > self.pages_per_run:
-            raise ValueError(RANK_PAGE_REFRESH_PAGES_PER_RUN_MIN_ERROR)
-        if bool(self.active_start) != bool(self.active_end):
-            raise ValueError(RANK_PAGE_REFRESH_ACTIVE_PAIR_ERROR)
-        return self
+    merge_connected: bool = default_value("seer.mintmark.merge_connected")
 
 
 class PlayerRankLookupConfig(BaseModel):
     """Bounded parallel scheduling for rank sections in player detail replies."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
-    page_timeout_seconds: float = Field(default=8, gt=0)
-    recent_cache_max_age_seconds: float = Field(default=600, ge=0, allow_inf_nan=False)
-    recent_cache_anchor_timeout_seconds: float = Field(
-        default=5, gt=0, allow_inf_nan=False
+    page_timeout_seconds: float = Field(
+        default=default_value("seer.rank.player_lookup.page_timeout_seconds"), gt=0
     )
-    total_timeout_seconds: float = Field(default=60, gt=0)
-    page_retry_count: int = Field(default=1, ge=0, le=3)
+    recent_cache_max_age_seconds: float = Field(
+        default=default_value("seer.rank.player_lookup.recent_cache_max_age_seconds"),
+        ge=0,
+        allow_inf_nan=False,
+    )
+    recent_cache_anchor_timeout_seconds: float = Field(
+        default=default_value(
+            "seer.rank.player_lookup.recent_cache_anchor_timeout_seconds"
+        ),
+        gt=0,
+        allow_inf_nan=False,
+    )
+    total_timeout_seconds: float = Field(
+        default=default_value("seer.rank.player_lookup.total_timeout_seconds"), gt=0
+    )
+    page_retry_count: int = Field(
+        default=default_value("seer.rank.player_lookup.page_retry_count"), ge=0, le=3
+    )
 
     @model_validator(mode="after")
     def validate_budget(self) -> "PlayerRankLookupConfig":
@@ -447,13 +380,17 @@ class PlayerRankLookupConfig(BaseModel):
 
 
 class RankExclusionConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
-    taomee_internal_user_ids: tuple[int, ...] = DEFAULT_TAOMEE_INTERNAL_USER_IDS
+    taomee_internal_user_ids: tuple[int, ...] = tuple(
+        default_value("seer.rank.exclusions.taomee_internal_user_ids")
+    )
     user_ids_by_rank: dict[str, tuple[int, ...]] = Field(
         default_factory=lambda: {
-            rank_key: tuple(user_ids)
-            for rank_key, user_ids in DEFAULT_RANK_EXCLUSION_USER_IDS_BY_RANK.items()
+            key: tuple(ids)
+            for key, ids in default_value(
+                "seer.rank.exclusions.user_ids_by_rank"
+            ).items()
         }
     )
 
@@ -485,25 +422,39 @@ def _normalize_rank_exclusion_ids(value: tuple[int, ...]) -> tuple[int, ...]:
 
 
 class RankQueryConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
-    limit: int = Field(default=10000, ge=0)
-    online_limit: int = Field(default=2000, ge=0)
-    lookup_limits: dict[str, int] = Field(default_factory=dict)
-    page_size: int = Field(default=100, ge=1)
-    display_limit: int = Field(default=10, ge=1, le=MAX_RANK_DISPLAY_LIMIT)
-    max_display_limit: int = Field(
-        default=MAX_RANK_DISPLAY_LIMIT,
+    limit: int = Field(default=default_value("seer.rank.limit"), ge=0)
+    online_limit: int = Field(default=default_value("seer.rank.online_limit"), ge=0)
+    lookup_limits: dict[str, int] = Field(
+        default_factory=lambda: default_value("seer.rank.lookup_limits")
+    )
+    page_size: int = Field(default=default_value("seer.rank.page_size"), ge=1)
+    display_limit: int = Field(
+        default=default_value("seer.rank.display_limit"),
         ge=1,
         le=MAX_RANK_DISPLAY_LIMIT,
     )
-    display_limits: dict[str, int] = Field(default_factory=dict)
-    page_cache: bool = True
-    page_cache_ttl_seconds: int = Field(default=3600, ge=0)
-    allow_stale_cache: bool = True
-    score_search_probe_limit: int = Field(default=32, ge=1)
-    score_search_tie_page_limit: int = Field(default=5, ge=1)
-    page_cache_path: SQLitePath = Path("data/seer/rank_page_cache.sqlite")
+    max_display_limit: int = Field(
+        default=default_value("seer.rank.max_display_limit"),
+        ge=1,
+        le=MAX_RANK_DISPLAY_LIMIT,
+    )
+    display_limits: dict[str, int] = Field(
+        default_factory=lambda: default_value("seer.rank.display_limits")
+    )
+    page_cache: bool = default_value("seer.rank.page_cache")
+    page_cache_ttl_seconds: int = Field(
+        default=default_value("seer.rank.page_cache_ttl_seconds"), ge=0
+    )
+    allow_stale_cache: bool = default_value("seer.rank.allow_stale_cache")
+    score_search_probe_limit: int = Field(
+        default=default_value("seer.rank.score_search_probe_limit"), ge=1
+    )
+    score_search_tie_page_limit: int = Field(
+        default=default_value("seer.rank.score_search_tie_page_limit"), ge=1
+    )
+    page_cache_path: SQLitePath = Path(default_value("seer.rank.page_cache_path"))
     peak_subkey: int | None = Field(default=None, ge=0)
     exclusions: RankExclusionConfig = Field(default_factory=RankExclusionConfig)
     player_lookup: PlayerRankLookupConfig = Field(
@@ -521,7 +472,7 @@ class RankQueryConfig(BaseModel):
     @field_validator("display_limits", mode="before")
     @classmethod
     def normalize_display_limits(cls, value: object) -> object:
-        return _normalize_int_mapping(value)
+        return normalize_int_mapping(value)
 
     @field_validator("display_limits")
     @classmethod
@@ -535,7 +486,7 @@ class RankQueryConfig(BaseModel):
     @field_validator("lookup_limits", mode="before")
     @classmethod
     def normalize_lookup_limits(cls, value: object) -> object:
-        return _normalize_int_mapping(value)
+        return normalize_int_mapping(value)
 
     @field_validator("lookup_limits")
     @classmethod
@@ -558,17 +509,23 @@ class RankQueryConfig(BaseModel):
 
 
 class LocalRankConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
-    enabled: bool = True
-    max_players: int = Field(default=5000, ge=1)
-    batch_limit: int = Field(default=100, ge=1)
-    auto_refresh: bool = True
-    time: str = "03:30:00"
-    refresh_limit: int = Field(default=300, ge=1)
-    refresh_max_age_hours: int = Field(default=24, ge=0)
-    refresh_interval_seconds: float = Field(default=0.5, ge=0)
-    path: SQLitePath = Path("data/seer/player_query_cache.sqlite")
+    enabled: bool = default_value("seer.local_rank.enabled")
+    max_players: int = Field(default=default_value("seer.local_rank.max_players"), ge=1)
+    batch_limit: int = Field(default=default_value("seer.local_rank.batch_limit"), ge=1)
+    auto_refresh: bool = default_value("seer.local_rank.auto_refresh")
+    time: str = default_value("seer.local_rank.time")
+    refresh_limit: int = Field(
+        default=default_value("seer.local_rank.refresh_limit"), ge=1
+    )
+    refresh_max_age_hours: int = Field(
+        default=default_value("seer.local_rank.refresh_max_age_hours"), ge=0
+    )
+    refresh_interval_seconds: float = Field(
+        default=default_value("seer.local_rank.refresh_interval_seconds"), ge=0
+    )
+    path: SQLitePath = Path(default_value("seer.local_rank.path"))
 
     @field_validator("time")
     @classmethod
@@ -580,18 +537,26 @@ class LocalRankConfig(BaseModel):
 
 
 class TeamResourceConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
-    enabled: bool = True
-    times: list[str] = Field(default_factory=list)
-    commands: NormalizedStringList = Field(default_factory=lambda: ["战队"])
-    default_threshold: int = Field(default=1000, ge=0)
-    default_at_users: QQReferenceList = Field(default_factory=list)
-    query_timeout_seconds: int = Field(default=20, gt=0)
-    resource_line: str = (
-        "查到了战队 {team_name}（{team_id}）资源是 {resource}，低于阈值 {threshold}。"
+    enabled: bool = default_value("seer.team_resource.enabled")
+    times: list[str] = Field(
+        default_factory=lambda: default_value("seer.team_resource.times")
     )
-    resource_message: str = "出来买资源，别逼我求你😡"
+    commands: NormalizedStringList = Field(
+        default_factory=lambda: default_value("seer.team_resource.commands")
+    )
+    default_threshold: int = Field(
+        default=default_value("seer.team_resource.default_threshold"), ge=0
+    )
+    default_at_users: QQReferenceList = Field(
+        default_factory=lambda: default_value("seer.team_resource.default_at_users")
+    )
+    query_timeout_seconds: int = Field(
+        default=default_value("seer.team_resource.query_timeout_seconds"), gt=0
+    )
+    resource_line: str = default_value("seer.team_resource.resource_line")
+    resource_message: str = default_value("seer.team_resource.resource_message")
 
     @field_validator("times", mode="before")
     @classmethod
@@ -609,20 +574,32 @@ class TeamResourceConfig(BaseModel):
 
 
 class RenderConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
-    final_cache_max_size_mb: int = Field(default=500, gt=0)
-    native_timeout_seconds: float = Field(default=45.0, gt=0)
-    asset_memory_max_size_mb: int = Field(default=128, gt=0)
-    asset_cache_max_size_mb: int = Field(default=1000, gt=0)
-    asset_fetch_max_concurrent: int = Field(default=4, ge=1, le=16)
-    asset_negative_ttl_seconds: float = Field(default=300.0, ge=0)
+    final_cache_max_size_mb: int = Field(
+        default=default_value("seer.render.final_cache_max_size_mb"), gt=0
+    )
+    native_timeout_seconds: float = Field(
+        default=default_value("seer.render.native_timeout_seconds"), gt=0
+    )
+    asset_memory_max_size_mb: int = Field(
+        default=default_value("seer.render.asset_memory_max_size_mb"), gt=0
+    )
+    asset_cache_max_size_mb: int = Field(
+        default=default_value("seer.render.asset_cache_max_size_mb"), gt=0
+    )
+    asset_fetch_max_concurrent: int = Field(
+        default=default_value("seer.render.asset_fetch_max_concurrent"), ge=1, le=16
+    )
+    asset_negative_ttl_seconds: float = Field(
+        default=default_value("seer.render.asset_negative_ttl_seconds"), ge=0
+    )
 
 
 class SeasonCountdownConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
-    autocard_name: str = "群星牌赛季"
+    autocard_name: str = default_value("seer.season.autocard_name")
     autocard_start_time: object | None = None
     autocard_end_time: object | None = None
 
@@ -643,12 +620,14 @@ class SeasonCountdownConfig(BaseModel):
 class PlayerAccountConfig(BaseModel):
     """Named Seer account available to headless services and scoped aliases."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
     player_id: int = Field(ge=PLAYER_ID_MIN, le=PLAYER_ID_MAX)
     name: str
-    aliases: list[str] = Field(default_factory=list)
-    public: bool = False
+    aliases: list[str] = Field(
+        default_factory=lambda: default_value("templates.PlayerAccountConfig.aliases")
+    )
+    public: bool = default_value("templates.PlayerAccountConfig.public")
     password: str | None = Field(default=None, exclude=True, repr=False)
 
     @field_validator("name")
@@ -682,28 +661,42 @@ def _normalize_player_account_aliases(
 class ExternalReferencesConfig(BaseModel):
     """Optional SeerInfo companion links for matching query replies."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
-    player_query: StrictBool = True
-    team_query: StrictBool = True
-    server_status: StrictBool = True
-    weekly_preview: StrictBool = True
-    bilibili_history: StrictBool = True
-    peak_pool: StrictBool = True
-    peak_vote: StrictBool = True
-    peak_player_rank: StrictBool = True
-    peak_suit_rank: StrictBool = True
-    peak_title_rank: StrictBool = True
-    peak_pet_rank: StrictBool = True
+    player_query: StrictBool = default_value("seer.external_references.player_query")
+    team_query: StrictBool = default_value("seer.external_references.team_query")
+    server_status: StrictBool = default_value("seer.external_references.server_status")
+    weekly_preview: StrictBool = default_value(
+        "seer.external_references.weekly_preview"
+    )
+    bilibili_history: StrictBool = default_value(
+        "seer.external_references.bilibili_history"
+    )
+    peak_pool: StrictBool = default_value("seer.external_references.peak_pool")
+    peak_vote: StrictBool = default_value("seer.external_references.peak_vote")
+    peak_player_rank: StrictBool = default_value(
+        "seer.external_references.peak_player_rank"
+    )
+    peak_suit_rank: StrictBool = default_value(
+        "seer.external_references.peak_suit_rank"
+    )
+    peak_title_rank: StrictBool = default_value(
+        "seer.external_references.peak_title_rank"
+    )
+    peak_pet_rank: StrictBool = default_value("seer.external_references.peak_pet_rank")
 
 
 class NewContentConfig(BaseModel):
     """Control which weekly-content categories expand on the root menu."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
-    expanded_categories: list[NewContentCategoryKey] = Field(default_factory=list)
-    auto_expand_max_items: int = Field(default=5, ge=0)
+    expanded_categories: list[NewContentCategoryKey] = Field(
+        default_factory=lambda: default_value("seer.new_content.expanded_categories")
+    )
+    auto_expand_max_items: int = Field(
+        default=default_value("seer.new_content.auto_expand_max_items"), ge=0
+    )
 
     @field_validator("expanded_categories", mode="before")
     @classmethod
@@ -729,10 +722,14 @@ class NewContentConfig(BaseModel):
 
 
 class SeerConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
-    player_accounts: list[PlayerAccountConfig] = Field(default_factory=list)
-    player_account_aliases: dict[str, list[str]] = Field(default_factory=dict)
+    player_accounts: list[PlayerAccountConfig] = Field(
+        default_factory=lambda: default_value("seer.player_accounts")
+    )
+    player_account_aliases: dict[str, list[str]] = Field(
+        default_factory=lambda: default_value("seer.player_account_aliases")
+    )
     player: PlayerQueryConfig = Field(default_factory=PlayerQueryConfig)
     team: TeamQueryConfig = Field(default_factory=TeamQueryConfig)
     mintmark: MintmarkQueryConfig = Field(default_factory=MintmarkQueryConfig)

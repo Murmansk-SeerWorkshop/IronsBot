@@ -7,12 +7,16 @@ from collections.abc import Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from ironsbot.core.project_defaults import default_value
+
 
 class IdentityTarget(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
     qq: int | None = Field(default=None, gt=0)
-    official: dict[str, str] = Field(default_factory=dict)
+    official: dict[str, str] = Field(
+        default_factory=lambda: default_value("templates.IdentityTarget.official")
+    )
 
     @field_validator("official", mode="before")
     @classmethod
@@ -39,10 +43,14 @@ class IdentityTarget(BaseModel):
 
 
 class IdentityConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
-    groups: dict[str, IdentityTarget] = Field(default_factory=dict)
-    users: dict[str, IdentityTarget] = Field(default_factory=dict)
+    groups: dict[str, IdentityTarget] = Field(
+        default_factory=lambda: default_value("identities.groups")
+    )
+    users: dict[str, IdentityTarget] = Field(
+        default_factory=lambda: default_value("identities.users")
+    )
 
     @field_validator("groups", "users", mode="before")
     @classmethod

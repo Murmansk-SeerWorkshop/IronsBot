@@ -15,7 +15,7 @@ from anyio import Path as AsyncPath
 from anyio import to_thread
 from sqlalchemy.exc import SQLAlchemyError
 
-from ironsbot.config.models.operations import SEERAPI_DATA_RELEASE
+from ironsbot.core.project_defaults import default_value
 from ironsbot.core.time import now
 from ironsbot.integrations.db_sync.github_actions import (
     WorkflowRunResult,
@@ -48,9 +48,9 @@ from .transport import (
 )
 
 logger = logging.getLogger(__name__)
-OFFICIAL_URL = f"{SEERAPI_DATA_RELEASE}/seerapi-data-latest/seerapi-data.sqlite"
-OFFICIAL_DIGEST_URL = (
-    f"{SEERAPI_DATA_RELEASE}/seerapi-data-latest/seerapi-data-verified.sha256"
+OFFICIAL_URL: str = default_value("operations.data_sync.sources.seerapi.url")
+OFFICIAL_DIGEST_URL: str = default_value(
+    "operations.data_sync.sources.seerapi.fingerprint_url"
 )
 
 
