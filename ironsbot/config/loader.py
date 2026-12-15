@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 import os
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -12,7 +13,9 @@ import tomllib
 from pydantic import ValidationError
 
 from ironsbot.config.models.settings import Settings
+from ironsbot.config.packaged_defaults import check_packaged_defaults
 from ironsbot.core.commands import normalize_command_text
+from ironsbot.core.project_defaults import default_value, project_settings_defaults
 from ironsbot.core.seer_ids import is_valid_player_id
 
 if TYPE_CHECKING:
@@ -417,6 +420,27 @@ def _environment_secret(
     return str(value)
 
 
+@cache
+def _validate_project_defaults() -> None:
+    # Check even defaults overridden by the user. The actual model inherits
+    # through field defaults so omitted fields stay out of model_fields_set.
+    document = project_settings_defaults()
+    try:
+        check_packaged_defaults(
+            document,
+            default_value("templates"),
+            (path for _, path in _SECRET_ENV_PATHS),
+        )
+        Settings.model_validate(document, extra="forbid")
+    except ValidationError as exc:
+        fields = ", ".join(
+            ".".join(map(str, error["loc"]))
+            for error in exc.errors(include_input=False)
+        )
+        msg = f"Invalid packaged IronsBot defaults.toml: {fields}"
+        raise ValueError(msg) from None
+
+
 def load_settings(
     path: str | Path | None = None,
     *,
@@ -431,6 +455,7 @@ def load_settings(
     with resolved_path.open("rb") as file:
         data = tomllib.load(file)
 
+    _validate_project_defaults()
     for env_name, field_path in _SECRET_ENV_PATHS:
         _inject_secret(
             data,
@@ -442,14 +467,22 @@ def load_settings(
     _inject_onebot_deployment_settings(data, env=values)
     _inject_qq_official_credentials(data, env=values)
     _inject_player_account_passwords(data, env=values)
-    return _validate_settings(data)
+    settings = _validate_settings(data)
+    for name, account in settings.bot.qq_official.accounts.items():
+        if account.required and not account.secret:
+            msg = (
+                f"bot.qq_official.accounts.{name} requires "
+                f"{QQ_OFFICIAL_SECRET_ENV_PREFIX}{account.app_id}"
+            )
+            raise ValueError(msg)
+    return settings
 
 
 def _validate_settings(data: dict[str, Any]) -> Settings:
     """Ignore unknown TOML fields visibly while keeping known fields strict."""
 
     try:
-        return Settings.model_validate(data)
+        return Settings.model_validate(data, context={"source": "toml"})
     except ValidationError as error:
         unknown_paths = tuple(
             _format_config_path(item["loc"])
@@ -463,7 +496,7 @@ def _validate_settings(data: dict[str, Any]) -> Settings:
         "已忽略不会生效的未知配置字段：%s。请核对拼写或从 TOML 删除旧字段。",
         ", ".join(unknown_paths),
     )
-    return Settings.model_validate(data, extra="ignore")
+    return Settings.model_validate(data, extra="ignore", context={"source": "toml"})
 
 
 def _format_config_path(location: Sequence[str | int]) -> str:

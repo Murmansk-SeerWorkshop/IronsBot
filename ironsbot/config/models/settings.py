@@ -39,6 +39,7 @@ from ironsbot.core.bilibili import BiliConfig
 from ironsbot.core.commands import csv_items, json_array
 from ironsbot.core.features import FEATURE_KEYS
 from ironsbot.core.platform_selection import OutboundPlatformSelection
+from ironsbot.core.project_defaults import default_value
 from ironsbot.core.promotions import PromotionCatalog, PromotionConfig
 from ironsbot.services.identity.player_accounts import (
     PlayerAccount,
@@ -146,13 +147,13 @@ def _command_starts(value: object) -> list[str]:
 
 
 class LoggingConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
-    file_enabled: bool = False
-    file_level: str = "INFO"
-    error_file_enabled: bool = False
-    rotation: str = "00:00"
-    retention: str = "30 days"
+    file_enabled: bool = default_value("bot.logging.file_enabled")
+    file_level: str = default_value("bot.logging.file_level")
+    error_file_enabled: bool = default_value("bot.logging.error_file_enabled")
+    rotation: str = default_value("bot.logging.rotation")
+    retention: str = default_value("bot.logging.retention")
     compression: str | None = None
 
     @field_validator("file_level")
@@ -185,16 +186,32 @@ class LoggingConfig(BaseModel):
 class QQOfficialAccountConfig(BaseModel):
     """One independently authenticated QQ Official Bot account."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
-    required: bool = False
-    app_id: str = ""
+    required: bool = default_value("templates.QQOfficialAccountConfig.required")
+    app_id: str = default_value("templates.QQOfficialAccountConfig.app_id")
     secret: str = Field(default="", exclude=True, repr=False)
-    proactive_messages: bool = True
-    custom_keyboards: bool = False
-    features: list[str] = Field(default_factory=list)
-    group_policy: dict[str, list[str]] = Field(default_factory=dict)
-    user_policy: dict[str, list[str]] = Field(default_factory=dict)
+    proactive_messages: bool = default_value(
+        "templates.QQOfficialAccountConfig.proactive_messages"
+    )
+    custom_keyboards: bool = default_value(
+        "templates.QQOfficialAccountConfig.custom_keyboards"
+    )
+    features: list[str] = Field(
+        default_factory=lambda: default_value(
+            "templates.QQOfficialAccountConfig.features"
+        )
+    )
+    group_policy: dict[str, list[str]] = Field(
+        default_factory=lambda: default_value(
+            "templates.QQOfficialAccountConfig.group_policy"
+        )
+    )
+    user_policy: dict[str, list[str]] = Field(
+        default_factory=lambda: default_value(
+            "templates.QQOfficialAccountConfig.user_policy"
+        )
+    )
 
     @field_validator("app_id", "secret", mode="before")
     @classmethod
@@ -227,14 +244,22 @@ class QQOfficialAccountConfig(BaseModel):
 class QQOfficialConfig(BaseModel):
     """QQ Official transport and independently scoped bot accounts."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
-    sandbox: bool = False
-    startup_timeout_seconds: float = Field(default=15.0, gt=0, le=120)
-    default_account: str = ""
-    group_routes: dict[str, str] = Field(default_factory=dict)
-    private_routes: dict[str, str] = Field(default_factory=dict)
-    accounts: dict[str, QQOfficialAccountConfig] = Field(default_factory=dict)
+    sandbox: bool = default_value("bot.qq_official.sandbox")
+    startup_timeout_seconds: float = Field(
+        default=default_value("bot.qq_official.startup_timeout_seconds"), gt=0, le=120
+    )
+    default_account: str = default_value("bot.qq_official.default_account")
+    group_routes: dict[str, str] = Field(
+        default_factory=lambda: default_value("bot.qq_official.group_routes")
+    )
+    private_routes: dict[str, str] = Field(
+        default_factory=lambda: default_value("bot.qq_official.private_routes")
+    )
+    accounts: dict[str, QQOfficialAccountConfig] = Field(
+        default_factory=lambda: default_value("bot.qq_official.accounts")
+    )
 
     @field_validator("default_account", mode="before")
     @classmethod
@@ -305,17 +330,23 @@ class QQOfficialConfig(BaseModel):
 
 
 class BotConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
-    environment: str = "prod"
-    host: str = "0.0.0.0"  # nosec B104
-    port: int = Field(default=8080, gt=0)
-    log_level: str = "INFO"
-    command_start: list[str] = Field(default_factory=lambda: ["/", ""])
-    admin_commands_in_groups: StrictBool = True
-    plugin_manifest: Literal["full", "core"] = "full"
-    use_default_for_unconfigured_targets: StrictBool = False
-    superusers: QQReferenceList = Field(default_factory=list)
+    environment: str = default_value("bot.environment")
+    host: str = default_value("bot.host")  # nosec B104
+    port: int = Field(default=default_value("bot.port"), gt=0)
+    log_level: str = default_value("bot.log_level")
+    command_start: list[str] = Field(
+        default_factory=lambda: default_value("bot.command_start")
+    )
+    admin_commands_in_groups: StrictBool = default_value("bot.admin_commands_in_groups")
+    plugin_manifest: Literal["full", "core"] = default_value("bot.plugin_manifest")
+    use_default_for_unconfigured_targets: StrictBool = default_value(
+        "bot.use_default_for_unconfigured_targets"
+    )
+    superusers: QQReferenceList = Field(
+        default_factory=lambda: default_value("bot.superusers")
+    )
     onebot_token: str = Field(default="", exclude=True, repr=False)
     onebot: OneBotConfig = Field(default_factory=OneBotConfig)
     qq_official: QQOfficialConfig = Field(default_factory=QQOfficialConfig)
@@ -346,23 +377,27 @@ class BotConfig(BaseModel):
 
 
 class PathsConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
-    log_file: Path = Path("logs/ironsbot.log")
-    error_log_file: Path = Path("logs/ironsbot.error.log")
-    cache_root: Path = Path("cache")
-    qq_state: Path = Path("data/state/qq_state.sqlite")
-    runtime_state: Path = Path("data/state/runtime_state.sqlite")
+    log_file: Path = Path(default_value("paths.log_file"))
+    error_log_file: Path = Path(default_value("paths.error_log_file"))
+    cache_root: Path = Path(default_value("paths.cache_root"))
+    qq_state: Path = Path(default_value("paths.qq_state"))
+    runtime_state: Path = Path(default_value("paths.runtime_state"))
 
 
 class Settings(BaseModel):
-    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid", validate_default=True, hide_input_in_errors=True
+    )
 
     bot: BotConfig = Field(default_factory=BotConfig)
     paths: PathsConfig = Field(default_factory=PathsConfig)
     features: FeatureConfig = Field(default_factory=FeatureConfig)
     identities: IdentityConfig = Field(default_factory=IdentityConfig)
-    promotions: dict[str, PromotionConfig] = Field(default_factory=dict)
+    promotions: dict[str, PromotionConfig] = Field(
+        default_factory=lambda: default_value("promotions")
+    )
     ai: AiConfig = Field(default_factory=AiConfig)
     activity: ActivityConfig = Field(default_factory=ActivityConfig)
     bilibili: BiliConfig = Field(default_factory=BiliConfig)
