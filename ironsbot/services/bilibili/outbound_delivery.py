@@ -34,27 +34,13 @@ from ironsbot.services.bilibili.content_messages import (
 from ironsbot.services.bilibili.content_messages import (
     render_dynamic_text_message as render_dynamic_text_message,  # noqa: PLC0414 - public helper export
 )
-from ironsbot.services.bilibili.conversation_queue import (
-    dispatch_entry,
-    settle_turn,
-    submit_delivery,
-    wake_ready,
-)
 from ironsbot.services.bilibili.delivery_ledger import StageMessenger
-from ironsbot.services.bilibili.delivery_lifecycle import (
-    OrderedStages,
-    drain_owned_workers,
-)
 from ironsbot.services.bilibili.delivery_preparation import (
     bounded_preparation,
     preparation_failure,
     prepare_frozen_text,
 )
 from ironsbot.services.bilibili.delivery_rounds import DynamicRetryPlan
-from ironsbot.services.bilibili.delivery_targets import (
-    canonical_targets,
-    pending_targets,
-)
 from ironsbot.services.bilibili.edit_delivery import (
     prepare_edit_media,
     prepare_edit_text,
@@ -70,15 +56,17 @@ from ironsbot.services.bilibili.parser import (
     dynamic_content,
     item_author_name,
 )
-from ironsbot.services.bilibili.preferences import (
-    bili_stage_subscription_key,
-)
 from ironsbot.services.bilibili.revisions import delivery_key, revision_meta
 from ironsbot.services.bilibili.stage_subscriptions import DynamicStagePolicy
 from ironsbot.services.messaging.proactive_delivery import (
     ProactiveDeliveryRequest,
     append_outbound_text_once,
 )
+
+from .conversation_queue import dispatch_entry, settle_turn, submit_delivery, wake_ready
+from .delivery_lifecycle import OrderedStages, drain_owned_workers
+from .delivery_targets import canonical_targets, pending_targets
+from .preferences import bili_stage_subscription_key
 
 if TYPE_CHECKING:
     from ironsbot.core.tasks import TaskSpawner
@@ -134,6 +122,7 @@ class BilibiliDynamicOutboundSender:
     ledger: DynamicDeliveryLedger | None = None
     spawn: TaskSpawner | None = None
     edit_renderer: BiliEditRenderer | None = None
+    edit_eligible: Callable[[int, int], bool] | None = None
     stage_eligible: (
         Callable[[ConversationRef, int, str, tuple[str, ...]], bool] | None
     ) = None
@@ -228,6 +217,13 @@ class BilibiliDynamicOutboundSender:
             categories,
             self.stage_eligible,
             failures,
+            revision_eligible=(
+                lambda: (
+                    self.edit_eligible is None or self.edit_eligible(author_mid, pub_ts)
+                )
+            )
+            if revision_meta(item)
+            else None,
         )
         if await suppress_invisible_edit(self, item, targets, stage_policy):
             return

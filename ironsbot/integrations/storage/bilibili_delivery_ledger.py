@@ -27,7 +27,11 @@ from ironsbot.integrations.storage.bilibili_media_manifest import (
 from ironsbot.integrations.storage.frozen_message import freeze_message, thaw_message
 from ironsbot.services.bilibili.delivery_rounds import BILI_RETRY_DELAYS
 from ironsbot.services.bilibili.parser import dynamic_content, dynamic_image_urls
-from ironsbot.services.bilibili.revisions import delivery_key, revision_meta
+from ironsbot.services.bilibili.revisions import (
+    FIRST_DELIVERY_RETENTION,
+    delivery_key,
+    revision_meta,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -36,7 +40,7 @@ if TYPE_CHECKING:
     from ironsbot.services.bilibili.delivery_ledger import MediaCleanupResult
     from ironsbot.services.bilibili.target_models import BiliPushTargets
 
-RETENTION_SECONDS = 86400
+RETENTION_SECONDS = FIRST_DELIVERY_RETENTION
 RETRY_DELAYS = BILI_RETRY_DELAYS
 MAX_ATTEMPTS = len(RETRY_DELAYS) + 1
 
@@ -90,7 +94,7 @@ class SqliteDynamicDeliveryLedger(ConversationQueueStore):
             ):
                 if name not in columns:
                     db.execute(f"ALTER TABLE stages ADD COLUMN {name} {definition}")
-            initialize_queue(db)
+            initialize_queue(db, self._now())
 
     def _now(self) -> float:
         return time.time()
@@ -165,9 +169,8 @@ class SqliteDynamicDeliveryLedger(ConversationQueueStore):
             db.execute(
                 "UPDATE stages SET state='expired' "
                 "WHERE state IN ('pending','retry','waiting') AND dynamic_id IN "
-                "(SELECT id FROM deliveries WHERE created < ? "
-                "OR json_extract(payload, '$.pub_ts') < ?)",
-                (time.time() - RETENTION_SECONDS, time.time() - RETENTION_SECONDS),
+                "(SELECT id FROM dynamic_delivery_windows WHERE expires_at<=?)",
+                (self._now(),),
             )
 
     def pending(self) -> list[dict[str, Any]]:
@@ -175,13 +178,14 @@ class SqliteDynamicDeliveryLedger(ConversationQueueStore):
             return [
                 json.loads(row[0])
                 for row in db.execute(
-                    "SELECT payload FROM deliveries WHERE created >= ? AND id IN "
+                    "SELECT payload FROM dynamic_delivery_windows "
+                    "WHERE expires_at>? AND id IN "
                     "(SELECT dynamic_id FROM stages "
                     "WHERE state IN ('pending','retry','waiting') OR "
                     "(retry_enabled=1 AND state IN ('failed','uncertain') "
                     "AND dynamic_id NOT IN (SELECT dynamic_id FROM notifications))) "
                     "ORDER BY created",
-                    (time.time() - RETENTION_SECONDS,),
+                    (self._now(),),
                 )
             ]
 
@@ -252,8 +256,7 @@ class SqliteDynamicDeliveryLedger(ConversationQueueStore):
                     "AND state IN ('pending','retry','waiting') "
                     "AND (deadline_at=0 OR deadline_at>?) "
                     "AND next_retry<=? AND attempts<4 AND dynamic_id IN "
-                    "(SELECT id FROM deliveries WHERE created>=? "
-                    "AND json_extract(payload,'$.pub_ts')>=?) "
+                    "(SELECT id FROM dynamic_delivery_windows WHERE expires_at>?) "
                     "AND (COALESCE((SELECT count FROM delivery_rounds "
                     "WHERE dynamic_id=stages.dynamic_id),0)=0 OR "
                     "last_round < (SELECT count FROM delivery_rounds "
@@ -264,8 +267,7 @@ class SqliteDynamicDeliveryLedger(ConversationQueueStore):
                         stage,
                         time.time(),
                         time.time(),
-                        time.time() - RETENTION_SECONDS,
-                        time.time() - RETENTION_SECONDS,
+                        self._now(),
                     ),
                 ).rowcount
                 == 1
@@ -410,14 +412,13 @@ class SqliteDynamicDeliveryLedger(ConversationQueueStore):
                     "SELECT 1 FROM stages WHERE dynamic_id=? "
                     "AND state IN ('pending','retry','waiting') "
                     "AND attempts<? AND next_retry<=? AND dynamic_id IN "
-                    "(SELECT id FROM deliveries WHERE created>=? "
-                    "AND json_extract(payload,'$.pub_ts')>=?) LIMIT 1",
+                    "(SELECT id FROM dynamic_delivery_windows WHERE expires_at>?) "
+                    "LIMIT 1",
                     (
                         dynamic_id,
                         MAX_ATTEMPTS,
                         time.time(),
-                        time.time() - RETENTION_SECONDS,
-                        time.time() - RETENTION_SECONDS,
+                        self._now(),
                     ),
                 ).fetchone()
                 is None

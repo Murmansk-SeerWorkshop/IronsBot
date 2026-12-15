@@ -32,6 +32,7 @@ class DynamicStagePolicy:
     eligibility: Callable[[ConversationRef, int, str, tuple[str, ...]], bool] | None
     failures: dict[tuple[ConversationRef, str], SendResult]
     suppressed: set[tuple[ConversationRef, str]] = field(default_factory=set)
+    revision_eligible: Callable[[], bool] | None = None
 
     def full_targets(self, targets: BiliPushTargets, stage: str) -> BiliPushTargets:
         return BiliPushTargets(
@@ -53,13 +54,17 @@ class DynamicStagePolicy:
         if (conversation, stage) in self.suppressed:
             return False
         allowed = (
-            self.eligibility is None
-            or self.eligibility(conversation, self.uid, stage, self.categories)
-        ) and not any(
-            self.subscriptions.is_unsubscribed(conversation, key)
-            for key in (
-                bili_all_subscription_key(stage),
-                bili_stage_subscription_key(self.uid, stage),
+            (self.revision_eligible is None or self.revision_eligible())
+            and (
+                self.eligibility is None
+                or self.eligibility(conversation, self.uid, stage, self.categories)
+            )
+            and not any(
+                self.subscriptions.is_unsubscribed(conversation, key)
+                for key in (
+                    bili_all_subscription_key(stage),
+                    bili_stage_subscription_key(self.uid, stage),
+                )
             )
         )
         if not allowed:

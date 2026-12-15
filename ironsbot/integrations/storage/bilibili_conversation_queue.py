@@ -14,18 +14,21 @@ from ironsbot.core.platform import reference_digest
 from ironsbot.integrations.storage.bilibili_media_preparation import (
     MediaPreparationStore,
 )
+from ironsbot.services.bilibili.revisions import (
+    FIRST_DELIVERY_RETENTION,
+    REVISION_RETENTION,
+)
 
 if TYPE_CHECKING:
     import sqlite3
 
     from ironsbot.core.platform import ConversationRef
 
-_RETENTION = 86400
 _CLOSED = frozenset({"done", "expired", "released_uncertain"})
 _LOGGER = logging.getLogger(__name__)
 
 
-def initialize_queue(db: sqlite3.Connection) -> None:
+def initialize_queue(db: sqlite3.Connection, now: float) -> None:
     db.executescript("""
         CREATE TABLE IF NOT EXISTS conversation_queue (
             sequence INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -34,7 +37,29 @@ def initialize_queue(db: sqlite3.Connection) -> None:
             UNIQUE(dynamic_id,target));
         CREATE INDEX IF NOT EXISTS conversation_queue_head
             ON conversation_queue(target,sequence,state);
+        CREATE TABLE IF NOT EXISTS dynamic_revoked_edits(id TEXT PRIMARY KEY);
     """)
+    db.execute("BEGIN IMMEDIATE")
+    if not db.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='dynamic_delivery_windows'"
+    ).fetchone():
+        # A longer eligibility window must never revive already expired old jobs.
+        db.execute(
+            "UPDATE stages SET state='expired' "
+            "WHERE state IN ('pending','retry','waiting') "
+            "AND dynamic_id IN (SELECT id FROM deliveries WHERE "
+            "MIN(created,json_extract(payload,'$.pub_ts'))<=?)",
+            (now - FIRST_DELIVERY_RETENTION,),
+        )
+        db.execute(
+            "CREATE VIEW dynamic_delivery_windows AS "
+            "SELECT id,created,payload,CASE "
+            "WHEN id IN (SELECT id FROM dynamic_revoked_edits) THEN 0 "
+            "WHEN json_extract(payload,'$.item._ironsbot_edit.key')=id "
+            f"THEN json_extract(payload,'$.pub_ts')+{REVISION_RETENTION} "
+            "ELSE MIN(created,json_extract(payload,'$.pub_ts'))"
+            f"+{FIRST_DELIVERY_RETENTION} END AS expires_at FROM deliveries"
+        )
     db.execute(
         "INSERT OR IGNORE INTO conversation_queue(dynamic_id,target) "
         "SELECT s.dynamic_id,s.target FROM stages s JOIN deliveries d "
@@ -100,14 +125,15 @@ class ConversationQueueStore(MediaPreparationStore):
     def _queue_refresh(self, db: sqlite3.Connection) -> None:
         now = self._now()
         rows = db.execute(
-            "SELECT q.dynamic_id,q.target,q.state,d.created,d.payload,"
+            "SELECT q.dynamic_id,q.target,q.state,d.expires_at,"
             "EXISTS(SELECT 1 FROM delivery_executions e "
             "WHERE e.id=q.dynamic_id AND e.expires>?) "
-            "FROM conversation_queue q JOIN deliveries d ON d.id=q.dynamic_id "
+            "FROM conversation_queue q JOIN dynamic_delivery_windows d "
+            "ON d.id=q.dynamic_id "
             "WHERE q.state NOT IN ('done','expired','released_uncertain')",
             (now,),
         ).fetchall()
-        for dynamic_id, target, state, created, payload, owned in rows:
+        for dynamic_id, target, state, expires_at, owned in rows:
             if owned and state in {"running", "blocked"}:
                 continue
             stages = {
@@ -117,7 +143,7 @@ class ConversationQueueStore(MediaPreparationStore):
                     (dynamic_id, target),
                 )
             }
-            expired = min(created, json.loads(payload)["pub_ts"]) + _RETENTION < now
+            expired = expires_at <= now
             if expired and not (owned and "sending" in stages):
                 updated = "expired"
                 db.execute(
