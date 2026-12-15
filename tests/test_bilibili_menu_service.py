@@ -16,6 +16,7 @@ from ironsbot.integrations.storage.bilibili_history import (
     SqliteBiliDynamicHistoryStore,
 )
 from ironsbot.services.bilibili.content import DynamicContentCompactor
+from ironsbot.services.bilibili.detail_coordinator import snapshot_for_identity
 from ironsbot.services.bilibili.dynamic_history import (
     BiliDynamicHistoryStore,
     DynamicHistoryRecord,
@@ -267,14 +268,15 @@ def test_history_detail_generates_and_reuses_persisted_summary(
     item = {
         "id_str": "dynamic-summary",
         "modules": {
+            "module_author": {"mid": 1310714247},
             "module_dynamic": {
-                "major": {"opus": {"summary": {"text": "完整原文" * 20}}}
-            }
+                "major": {"opus": {"summary": {"text": "完整原文" * 20}, "pics": []}}
+            },
         },
     }
     service.history.save_snapshot(
         DynamicHistorySnapshot(
-            item=item,
+            item=snapshot_for_identity(item, service.cookie_store.load()),
             pub_ts=1,
             author_mid=1310714247,
             author_name="赛尔号",

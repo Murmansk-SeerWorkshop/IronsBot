@@ -39,6 +39,10 @@ from ironsbot.services.seer.new_content_menu import (
     focus_new_content_category,
     plan_new_content_menu,
 )
+from ironsbot.services.seer.peak_requests import (
+    PeakEnvironmentChanges,
+    parse_peak_request,
+)
 from ironsbot.services.seer.query_result import QueryReply
 from ironsbot.services.seer.render_pipeline import RenderFailureError
 
@@ -106,11 +110,16 @@ class _PortableNewContentOperations:
         text: str,
         context: MessageInputContext,
     ) -> OutboundMessage | PortableReply:
+        request = parse_peak_request(text)
         spec = next(
             (
                 candidate
                 for candidate in NEW_CONTENT_COMMAND_SPECS
-                if text in candidate.commands
+                if (
+                    candidate.command_id == "seer.data.peak_environment_changes"
+                    if isinstance(request, PeakEnvironmentChanges)
+                    else text in candidate.commands
+                )
             ),
             None,
         )

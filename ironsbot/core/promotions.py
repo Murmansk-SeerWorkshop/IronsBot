@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 from typing_extensions import Self
 
+from ironsbot.core.project_defaults import default_value
+
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
@@ -16,13 +18,15 @@ if TYPE_CHECKING:
 class PromotionConfig(BaseModel):
     """One optional text attachment governed by a feature policy."""
 
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    model_config = ConfigDict(
+        extra="forbid", validate_default=True, str_strip_whitespace=True
+    )
 
-    enabled: bool = True
+    enabled: bool = default_value("templates.PromotionConfig.enabled")
     feature: str
-    url: str = ""
+    url: str = default_value("templates.PromotionConfig.url")
     text: str
-    append_to_push: bool = False
+    append_to_push: bool = default_value("templates.PromotionConfig.append_to_push")
 
     @field_validator("feature", "text")
     @classmethod

@@ -23,7 +23,8 @@ def test_all_reference_urls_are_available_by_default() -> None:
         SeerInfoReference.BILIBILI_HISTORY: "/bilibili",
         SeerInfoReference.PEAK_POOL: "/peak/pvpban",
         SeerInfoReference.PEAK_MASTER_POOL: "/peak/pvpcostmode",
-        SeerInfoReference.PEAK_VOTE: "/peak/pvpvote",
+        SeerInfoReference.PEAK_VOTE: "/peak/pvpvote?voteTab=pvp",
+        SeerInfoReference.PEAK_MASTER_VOTE: "/peak/pvpvote?voteTab=costMode",
     }
     for reference, suffix in expected.items():
         assert references.url_for(reference).endswith(suffix)

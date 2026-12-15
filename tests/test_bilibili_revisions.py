@@ -123,6 +123,43 @@ def test_detail_budget_is_rotating_and_excludes_feed_ids(tmp_path: Path) -> None
     assert second[0][0] == "100"
 
 
+def test_separate_review_limits_and_unchanged_feed_fairness(tmp_path: Path) -> None:
+    store = SqliteBiliRevisionStore(tmp_path / "ledger.sqlite")
+    for uid in (UID, UID + 1, UID + 2):
+        for index in range(3):
+            post = item()
+            post["id_str"] = f"{uid}-{index}"
+            post["modules"]["module_author"]["mid"] = uid
+            store.observe(post, NOW, uid, clock=NOW)
+    limits = {UID: 1, UID + 1: 2}
+    assert store.due(set(), clock=NOW + 1, limits=limits) == [
+        (f"{UID}-0", UID),
+        (f"{UID + 1}-0", UID + 1),
+        (f"{UID + 1}-1", UID + 1),
+    ]
+    unchanged = item()
+    unchanged["id_str"] = f"{UID}-1"
+    store.observe(unchanged, NOW, UID, clock=NOW + 2)
+    second = store.due(set(), clock=NOW + 3, limits=limits)
+    assert second[0] == (f"{UID}-1", UID)
+    assert second[1] == (f"{UID + 1}-2", UID + 1)
+    assert not store.due(set(), clock=NOW + 4, limits={})
+
+
+def test_scope_reentry_seeds_without_replaying_or_reusing_keys(tmp_path: Path) -> None:
+    store = SqliteBiliRevisionStore(tmp_path / "delivery.sqlite")
+    store.sync_uids({UID})
+    store.observe(item(), NOW, UID, clock=NOW)
+    assert store.observe(item("B"), NOW, UID, clock=NOW + 1) == "123456:edit:1"
+    store.sync_uids(set())
+    store = SqliteBiliRevisionStore(store.path)
+    store.sync_uids({UID})
+    assert store.observe(item("C"), NOW, UID, clock=NOW + 2) is None
+    assert not store.pending(clock=NOW + 2)
+    assert store.observe(item("D"), NOW, UID, clock=NOW + 3) == "123456:edit:2"
+    assert store.pending(clock=NOW + 3)[0][REVISION_META]["before"] == item("C")
+
+
 def test_complete_empty_body_and_forward_are_not_confused_with_partial_data() -> None:
     assert complete_revision(item(text=""))
     partial = item()

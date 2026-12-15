@@ -18,11 +18,14 @@ from ironsbot.integrations.storage.bilibili_delivery_ledger import (
     RETENTION_SECONDS,
     SqliteDynamicDeliveryLedger,
 )
+from ironsbot.integrations.storage.bilibili_revisions import SqliteBiliRevisionStore
 from ironsbot.integrations.storage.sqlite import SqliteDatabase
 from ironsbot.services.bilibili.delivery_ledger import MediaCleanupResult
 from ironsbot.services.bilibili.delivery_recovery import BiliDeliveryRecovery
+from ironsbot.services.bilibili.revisions import REVISION_RETENTION, delivery_key
 from ironsbot.services.bilibili.target_models import BiliPushTargets
 from tests.test_bilibili_outbound_delivery import _item
+from tests.test_bilibili_revisions import UID, item
 from tests.test_bilibili_unit_retries import TARGET
 
 if TYPE_CHECKING:
@@ -76,6 +79,69 @@ def test_expiry_boundary_and_no_renewal(state: SimpleNamespace) -> None:
     with SqliteDatabase(state.ledger.path).connect() as db:
         assert db.execute("SELECT COUNT(*) FROM deliveries").fetchone()[0] == 1
         assert db.execute("SELECT COUNT(*) FROM media_manifests").fetchone()[0] == 1
+
+
+def test_old_image_protected_before_first_edit_and_expired_with_last(
+    state: SimpleNamespace,
+) -> None:
+    ledger = state.ledger
+    store = SqliteBiliRevisionStore(ledger.path)
+    store.sync_uids({UID})
+    published = int(NOW)
+    targets = BiliPushTargets([TARGET], [], [], [])
+    ledger.prepare(item(), published, UID, targets, ())
+    store.observe(item(), published, UID, clock=state.now)
+    original = media(ledger, "123456", b"original")
+    aged(original)
+    state.now += RETENTION_SECONDS
+    ledger.recover()
+    assert not ledger.pending()
+    assert not ledger.claim("123456", TARGET, "link")
+    assert ledger.cleanup_media().deleted_files == 0
+    store.observe(item("day two"), published, UID, clock=state.now)
+    edited = store.pending(clock=state.now)[0]
+    key = delivery_key(edited)
+    ledger.prepare(edited, published, UID, targets, ())
+    store.acknowledge(key)
+    changed = media(ledger, key, b"revised")
+    aged(changed)
+    state.now = NOW + REVISION_RETENTION - 1
+    ledger = SqliteDynamicDeliveryLedger(ledger.path)
+    ledger.recover()
+    assert [delivery_key(job["item"]) for job in ledger.pending()] == [key]
+    assert ledger.cleanup_media().deleted_files == 0
+    assert ledger.begin_round(key)
+    state.now += 1
+    assert not ledger.claim(key, TARGET, "link")
+    assert not ledger.begin_round(key)
+    ledger.recover()
+    assert not ledger.pending()
+    assert not ledger.queue_ready()
+    assert ledger.cleanup_media().deleted_files == len((original, changed))
+
+
+def test_upgrade_does_not_revive_expired_outbox_or_stages(
+    state: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ironsbot.integrations.storage import bilibili_revisions
+
+    monkeypatch.setattr(bilibili_revisions, "time", storage.time)
+    ledger = state.ledger
+    store = SqliteBiliRevisionStore(ledger.path)
+    store.observe(item(), int(NOW), UID, clock=state.now)
+    store.observe(item("after"), int(NOW), UID, clock=state.now + 1)
+    edited = store.pending(clock=state.now + 1)[0]
+    ledger.prepare(edited, int(NOW), UID, BiliPushTargets([TARGET], [], [], []), ())
+    with SqliteDatabase(ledger.path).connect() as db:
+        # Simulate a pre-upgrade DB: 24-hour eligibility, no policy markers.
+        db.execute("DROP VIEW dynamic_delivery_windows")
+        db.execute("DROP TABLE dynamic_revision_scope")
+    state.now += RETENTION_SECONDS + 1
+    restored = SqliteDynamicDeliveryLedger(ledger.path)
+    store = SqliteBiliRevisionStore(ledger.path)
+    assert not restored.pending()
+    assert not store.pending(clock=state.now)
+    assert not restored.claim(delivery_key(edited), TARGET, "link")
 
 
 @pytest.mark.parametrize("snapshot", ["media", "text", "unit"])

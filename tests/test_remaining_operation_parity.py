@@ -8,6 +8,7 @@ import pytest
 from pydantic import ValidationError
 
 from ironsbot.config.models.ai import AiConfig
+from ironsbot.core.command_catalog import command_context_from_input
 from ironsbot.core.message_input import MessageInputContext
 from ironsbot.core.outbound import MentionPart, OutboundMessage, SendResult, TextPart
 from ironsbot.core.platform import (
@@ -18,6 +19,12 @@ from ironsbot.core.platform import (
 )
 from ironsbot.core.response_admission import ResponseAdmissionDecision
 from ironsbot.services.ai.chat_operation import execute_chat
+from ironsbot.services.bilibili.command_contracts import bilibili_command_contracts
+from ironsbot.services.bilibili.http_stats import (
+    BiliHttpStats,
+    BiliRequestKind,
+    BiliRequestOutcome,
+)
 from ironsbot.services.portable_bilibili_commands import (
     build_portable_bilibili_operations,
 )
@@ -92,6 +99,45 @@ async def test_bilibili_management_rechecks_authorization(platform: Platform) ->
     features.is_message_blocked.return_value = True
     assert await operations["bilibili.refresh"]("/刷新动态", member) is None
     refresh.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform", [Platform.ONEBOT, Platform.QQ_OFFICIAL])
+async def test_bilibili_status_is_local_and_rechecks_superuser(
+    platform: Platform,
+) -> None:
+    features = Mock(
+        is_message_blocked=Mock(return_value=False),
+        is_actor_superuser=Mock(return_value=False),
+        is_feature_allowed=Mock(return_value=True),
+    )
+    service = Mock(stats=BiliHttpStats())
+    refresh = AsyncMock()
+    operations = build_portable_bilibili_operations(
+        service,
+        PortableQuerySessions(),
+        features=features,
+        notify_auth_invalid=AsyncMock(),
+        refresh_now=refresh,
+    )
+    context = _context(platform, "admin")
+    contract = next(
+        c for c in bilibili_command_contracts() if c.id == "bilibili.status"
+    )
+    assert contract.management
+    command_context = command_context_from_input(context)
+    assert contract.matches_direct_input(command_context, "B站状态")
+    assert not contract.matches_direct_input(command_context, "B站状态更新")
+    status = operations[contract.id]
+    assert await status("B站状态", context) is None
+    features.is_actor_superuser.return_value = True
+    service.stats.record(BiliRequestKind.DETAIL, BiliRequestOutcome.RISK_CONTROL)
+    assert await status("B站状态", context) == OutboundMessage.from_text(
+        service.stats.format_status()
+    )
+    features.is_message_blocked.return_value = True
+    assert await status("B站状态", context) is None
+    refresh.assert_not_awaited()
 
 
 @pytest.mark.asyncio

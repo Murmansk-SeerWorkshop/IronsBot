@@ -14,12 +14,23 @@ from seerapi_models import (
     PetORM,
 )
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import selectinload
 from sqlmodel import col, select
 
-from ironsbot.services.seer.peak import PeakPeriodTimes
+from ironsbot.core import time
+from ironsbot.services.seer.data import (
+    DataUnavailableError,
+    PublishedDataIncompleteError,
+)
+from ironsbot.services.seer.peak import (
+    MasterVoteRound,
+    MasterVoteStatus,
+    PeakPeriodTimes,
+)
 from ironsbot.services.seer.peak_modes import PeakType
 
+from .master_vote_config import read_master_vote_config
 from .published_time import local_published_datetime
 
 if TYPE_CHECKING:
@@ -31,6 +42,7 @@ if TYPE_CHECKING:
     from ironsbot.services.seer.peak import (
         PeakPetSnapshot,
         PeakPoolSnapshot,
+        PeakRepository,
         PeakVoteSnapshot,
     )
 
@@ -52,6 +64,19 @@ class PublishedPeakRepository:
     def votes(self) -> tuple[PeakVoteSnapshot, ...]:
         with self._data.query(load_peak_vote_snapshots) as votes:
             return votes
+
+    def master_vote_round(self) -> MasterVoteRound | MasterVoteStatus:
+        try:
+            with self._data.query(load_peak_master_vote_round) as current:
+                return current
+        except SQLAlchemyError as error:
+            raise DataUnavailableError("peak_master_vote") from error
+
+    def require_current(self) -> None:
+        # Render sessions lease a generation; standalone readers have no lease.
+        require_current = getattr(self._data, "require_current", None)
+        if require_current is not None:
+            require_current()
 
     def period(
         self, *, monthly: bool, mode: PeakType = PeakType.STANDARD
@@ -76,6 +101,36 @@ class PublishedPeakRepository:
         getter = data.suit if kind == "suit" else data.title
         with data.get_many(getter, item_ids) as models:
             return {item_id: str(model.name) for item_id, model in models.items()}
+
+
+def published_master_vote_round(
+    repository: PeakRepository,
+) -> MasterVoteRound | MasterVoteStatus:
+    """Opt in using the rendering session's repository, never the global database."""
+    return repository.master_vote_round()
+
+
+def load_peak_master_vote_round(session: Session) -> MasterVoteRound | MasterVoteStatus:
+    # A SAVEPOINT also pins SQLite reads in legacy transaction mode.
+    with session.begin_nested():
+        rounds = read_master_vote_config(session)
+        if rounds is None:
+            return MasterVoteStatus.UNPUBLISHED
+        now = time.now(tz=time.TZ_CN)
+        current = next((r for r in rounds if r.start_time <= now < r.end_time), None)
+        if current is None:
+            return MasterVoteStatus.INACTIVE
+        ids = set(current.increase) | set(current.decrease)
+        pets = load_peak_pet_snapshots(session, ids)
+        if pets.keys() != ids:
+            raise PublishedDataIncompleteError("peak_master_vote.pet")
+        return MasterVoteRound(
+            current.subkey,
+            current.start_time,
+            current.end_time,
+            tuple(pets[i] for i in current.increase),
+            tuple(pets[i] for i in current.decrease),
+        )
 
 
 def load_peak_pool_snapshots(

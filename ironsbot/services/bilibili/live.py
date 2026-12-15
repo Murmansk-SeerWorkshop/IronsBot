@@ -8,9 +8,11 @@ import hashlib
 import logging
 import re
 import time
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 from ironsbot.core.outbound import OutboundMessage
 from ironsbot.core.time import TZ_CN
@@ -26,6 +28,7 @@ from ironsbot.services.bilibili.live_preview import (
     live_subscription_key,
     parse_live_preview,
 )
+from ironsbot.services.bilibili.live_ws import eligible_rooms, socket_uids
 from ironsbot.services.bilibili.parser import dynamic_content
 from ironsbot.services.messaging.delivery_tasks import DeliveryIntent
 
@@ -44,6 +47,11 @@ LIVE_WINDOW_SECONDS = 600
 LIVE_NOTICE_SECONDS = 1800
 PRUNE_INTERVAL_SECONDS = 3600
 OFFLINE_CONFIRMATIONS = 2
+SIGNAL_COALESCE_SECONDS = 2
+
+
+def _session_id(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()[:12] if value else "-"
 
 
 @dataclass(slots=True)
@@ -56,6 +64,13 @@ class BiliLiveMonitor:
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _bootstrapped: bool = False
     _pruned_at: float = 0
+    socket_rooms: dict[int, int] = field(default_factory=dict)
+    socket_heartbeat: dict[int, float] = field(default_factory=dict)
+    socket_counts: Counter[tuple[int, str]] = field(default_factory=Counter)
+    _signal_at: dict[int, float] = field(default_factory=dict)
+    _last_signal: dict[int, str] = field(default_factory=dict)
+    _recheck: dict[int, str] = field(default_factory=dict)
+    _observed: set[int] = field(default_factory=set)
 
     def ingest(self, item: dict[str, Any]) -> None:
         preview = parse_live_preview(item)
@@ -176,31 +191,127 @@ class BiliLiveMonitor:
             self._bootstrap()
             now = self.clock()
             selected = []
+            sockets = socket_uids(self) if self.socket_rooms else set()
             for uid in self.service.targets.monitored_uids():
                 if not self.service.targets.live_targets(uid):
                     continue
                 account = self.store.account(uid)
-                active = account.status == 1 or any(
+                scheduled = any(
                     not s.ended
                     and not s.start_created
                     and s.starts_at - 600 <= now <= s.starts_at + 600
                     for s in account.schedules
                 )
                 regular = shared_due and not startup
-                due = (
-                    first
-                    or (active and now - account.checked_at >= LIVE_CHECK_SECONDS)
-                    or (regular and now - account.checked_at >= 1)
-                )
+                age = now - account.checked_at
+                if uid in sockets and uid in self._recheck:
+                    # One delayed HTTP confirmation when the room API lags the event.
+                    due = first or age >= LIVE_CHECK_SECONDS
+                elif uid in sockets and not scheduled and self._healthy(account, now):
+                    due = (
+                        first
+                        or age >= self.service.config.live_socket.healthy_poll_seconds
+                    )
+                else:
+                    active = scheduled or account.status == 1
+                    due = (
+                        first
+                        or (active and age >= LIVE_CHECK_SECONDS)
+                        or (regular and age >= 1)
+                    )
                 if due and now >= account.retry_after:
                     selected.append(uid)
             await self._refresh(selected, now)
-            await self._dispatch(now)
+            traces = {}
+            for uid in selected:
+                trace = self._recheck.pop(uid, None)
+                if (
+                    trace
+                    and uid in sockets
+                    and now - self._signal_at[uid] <= 2 * LIVE_CHECK_SECONDS
+                ):
+                    traces[uid] = trace
+            await self._dispatch(now, traces=traces)
             if now - self._pruned_at >= PRUNE_INTERVAL_SECONDS:
                 self.store.prune(now)
                 self._pruned_at = now
 
-    async def _refresh(self, uids: list[int], now: float) -> bool:
+    def _healthy(self, account: LiveAccount, now: float) -> bool:
+        heartbeat = self.socket_heartbeat.get(account.uid)
+        ttl = 2 * self.service.config.live_socket.heartbeat_seconds
+        return (
+            heartbeat is not None
+            and 0 <= now - heartbeat < ttl
+            and self.socket_rooms.get(account.uid) == account.room_id
+            and not account.offline_count
+            and not account.failures
+        )
+
+    async def handle_signal(self, uid: int, room: int, event: str) -> None:
+        async with self._lock:
+            if (
+                event not in ("LIVE", "PREPARING")
+                or eligible_rooms(self).get(uid) != room
+            ):
+                return
+            account = self.store.account(uid)
+            now = self.clock()
+            trace = uuid4().hex[:12]
+            if now < account.retry_after or (
+                self._last_signal.get(uid) == event
+                and now - self._signal_at[uid] < SIGNAL_COALESCE_SECONDS
+            ):
+                self.socket_counts[uid, "suppressed"] += 1
+                logger.info(
+                    "Bili live ws trace=%s uid=%d room=%d event=%s skip=%s session=%s",
+                    trace,
+                    uid,
+                    room,
+                    event,
+                    "backoff" if now < account.retry_after else "coalesced",
+                    _session_id(account.session),
+                )
+                return
+            self._signal_at[uid] = now
+            self._last_signal[uid] = event
+            previous = account.session
+            logger.info(
+                "Bili live ws trace=%s uid=%d room=%d event=%s received",
+                trace,
+                uid,
+                room,
+                event,
+            )
+            confirmed = await self._refresh([uid], now, signal_room=room)
+            current = self.store.account(uid)
+            observed = current.observed_live if confirmed else None
+            matched = observed == (event == "LIVE")
+            self.socket_counts[uid, "verified" if matched else "unverified"] += 1
+            if matched:
+                self._recheck.pop(uid, None)
+            else:
+                self._recheck[uid] = trace
+            duplicate = matched and event == "LIVE" and previous == current.session
+            if duplicate:
+                self.socket_counts[uid, "duplicate"] += 1
+            logger.info(
+                "Bili live verification trace=%s uid=%d room=%d event=%s "
+                "http_ok=%s live=%s session=%s duplicate=%s",
+                trace,
+                uid,
+                room,
+                event,
+                confirmed,
+                observed,
+                _session_id(current.session),
+                duplicate,
+            )
+            if confirmed:
+                await self._dispatch(self.clock(), only_uid=uid, traces={uid: trace})
+
+    async def _refresh(
+        self, uids: list[int], now: float, *, signal_room: int | None = None
+    ) -> bool:
         success = True
         for index in range(0, len(uids), 20):
             batch = uids[index : index + 20]
@@ -216,7 +327,16 @@ class BiliLiveMonitor:
             for uid in batch:
                 account = self.store.account(uid)
                 observation = observations.get(uid)
-                if observation is None:
+                if (
+                    signal_room is not None
+                    and eligible_rooms(self).get(uid) != signal_room
+                ):
+                    return False
+                if (
+                    observation is None
+                    or observation.uid != uid
+                    or (signal_room is not None and observation.room_id != signal_room)
+                ):
                     account.failures += 1
                     account.retry_after = now + min(
                         300, 60 * 2 ** min(account.failures - 1, 3)
@@ -224,10 +344,7 @@ class BiliLiveMonitor:
                     self.store.save(account)
                     success = False
                     continue
-                if observation.uid == uid:
-                    self.service.targets.account_names.observe(
-                        uid, observation.name, now
-                    )
+                self.service.targets.account_names.observe(uid, observation.name, now)
                 self._observe(account, observation, now)
         return success
 
@@ -244,6 +361,11 @@ class BiliLiveMonitor:
         if observation.live:
             account.offline_count = 0
             if previous != 1:
+                # A persisted offline row is not an observed start during this run.
+                if account.uid not in self._observed and account.uid in socket_uids(
+                    self
+                ):
+                    account.status = None
                 notices.extend(self._started(account, observation, now))
             account.status = 1
         elif previous == 1:
@@ -262,6 +384,7 @@ class BiliLiveMonitor:
             s for s in account.schedules if s.starts_at >= now - 30 * 86400
         ]
         self.store.save(account, tuple(notices))
+        self._observed.add(account.uid)
 
     def _started(
         self, account: LiveAccount, observation: LiveObservation, now: float
@@ -377,8 +500,11 @@ class BiliLiveMonitor:
             return True
         async with self._lock:
             notice = self.store.notice(task.intent.source_id)
-            if notice is None or not self.service.targets.live_enabled(
-                task.conversation, notice.uid
+            if (
+                notice is None
+                or task.conversation not in notice.targets
+                or task.conversation
+                not in self.service.targets.live_targets(notice.uid)
             ):
                 return False
             now = self.clock()
@@ -393,23 +519,47 @@ class BiliLiveMonitor:
                 account = self.store.account(notice.uid)
             if account.status == 1 and account.observed_live is False:
                 return None
-            return self._valid(notice, account, now)
+            return self._valid(
+                notice, account, self.clock()
+            ) and task.conversation in self.service.targets.live_targets(notice.uid)
 
-    async def _dispatch(self, now: float) -> None:
+    async def _dispatch(
+        self,
+        now: float,
+        *,
+        only_uid: int | None = None,
+        traces: dict[int, str] | None = None,
+    ) -> None:
+        pending = set(traces or {})
         for notice in self.store.notices(now):
+            if only_uid is not None and notice.uid != only_uid:
+                continue
             account = self.store.account(notice.uid)
             if (
                 now - account.checked_at >= LIVE_CHECK_SECONDS
                 or now < account.retry_after
             ):
                 continue
-            targets = [
-                target
-                for target in notice.targets
-                if self.service.targets.live_enabled(target, notice.uid)
-            ]
+            eligible = self.service.targets.live_targets(notice.uid)
+            targets = [target for target in notice.targets if target in eligible]
+            trace = (
+                (traces or {}).get(notice.uid, "-") if notice.kind == "started" else "-"
+            )
+            if notice.kind == "started":
+                pending.discard(notice.uid)
+            audit = (
+                trace,
+                notice.uid,
+                notice.kind,
+                _session_id(notice.session),
+                _session_id(notice.key),
+            )
             if self._valid(notice, account, now) and targets:
-                await self.delivery.send(
+                logger.info(
+                    "Bili live dispatch trace=%s uid=%d kind=%s session=%s notice=%s",
+                    *audit,
+                )
+                summary = await self.delivery.send(
                     OutboundMessage.from_text(notice.text),
                     targets,
                     action_name="Bilibili live reminder",
@@ -422,4 +572,26 @@ class BiliLiveMonitor:
                         source_id=notice.key,
                     ),
                 )
+                logger.info(
+                    "Bili live delivery trace=%s uid=%d kind=%s session=%s notice=%s "
+                    "targets=%d succeeded=%d failed=%d uncertain=%d skipped=%d",
+                    *audit,
+                    len(targets),
+                    len(summary.succeeded),
+                    len(set(summary.failed) - set(summary.uncertain)),
+                    len(summary.uncertain),
+                    len(summary.skipped),
+                )
+            else:
+                logger.info(
+                    "Bili live delivery trace=%s uid=%d kind=%s session=%s "
+                    "notice=%s skip=%s",
+                    *audit,
+                    "no_targets" if not targets else "invalid_notice",
+                )
             self.store.complete(notice.key)
+        if traces:
+            for uid in pending:
+                logger.info(
+                    "Bili live ws trace=%s uid=%d no_start_delivery", traces[uid], uid
+                )

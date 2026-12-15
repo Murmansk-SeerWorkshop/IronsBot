@@ -23,6 +23,7 @@ from ironsbot.core.commands import (  # noqa: TC001 - Pydantic resolves aliases
     NormalizedStringList,
 )
 from ironsbot.core.messaging import SendpicBehaviorConfig
+from ironsbot.core.project_defaults import default_value
 from ironsbot.core.time import normalize_daily_time_with_seconds
 
 ENABLED_MENTION_USERS_REQUIRED_ERROR = "已启用的提及回复必须配置 users"
@@ -94,17 +95,10 @@ class DuplicateMessageIdError(ValueError):
 
 
 class CommandCooldownWindowConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
     window_seconds: float = Field(gt=0)
     max_requests: int = Field(ge=1)
-
-
-def _default_command_cooldown_windows() -> list[CommandCooldownWindowConfig]:
-    return [
-        CommandCooldownWindowConfig(window_seconds=60.0, max_requests=3),
-        CommandCooldownWindowConfig(window_seconds=300.0, max_requests=5),
-    ]
 
 
 def _normalize_command_cooldown_windows(
@@ -125,33 +119,63 @@ def _normalize_command_cooldown_windows(
 
 
 class DuplicateWindowConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
-    taomee: float = Field(default=120.0, ge=0, allow_inf_nan=False, strict=True)
-    local: float = Field(default=0.0, ge=0, allow_inf_nan=False, strict=True)
-    other_network: float = Field(default=120.0, ge=0, allow_inf_nan=False, strict=True)
+    taomee: float = Field(
+        default=default_value(
+            "messaging.command_cooldown.duplicate_window_seconds.taomee"
+        ),
+        ge=0,
+        allow_inf_nan=False,
+        strict=True,
+    )
+    local: float = Field(
+        default=default_value(
+            "messaging.command_cooldown.duplicate_window_seconds.local"
+        ),
+        ge=0,
+        allow_inf_nan=False,
+        strict=True,
+    )
+    other_network: float = Field(
+        default=default_value(
+            "messaging.command_cooldown.duplicate_window_seconds.other_network"
+        ),
+        ge=0,
+        allow_inf_nan=False,
+        strict=True,
+    )
 
 
 class CommandCooldownConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
-    enabled: bool = False
+    enabled: bool = default_value("messaging.command_cooldown.enabled")
     windows: list[CommandCooldownWindowConfig] = Field(
-        default_factory=_default_command_cooldown_windows
+        default_factory=lambda: [
+            CommandCooldownWindowConfig.model_validate(item)
+            for item in default_value("messaging.command_cooldown.windows")
+        ]
     )
-    cooldown_message: str = "操作过于频繁，请 {remaining_seconds} 秒后再试。"
-    in_progress_message: str = "该命令正在处理中，请等待当前操作完成。"
+    cooldown_message: str = default_value("messaging.command_cooldown.cooldown_message")
+    in_progress_message: str = default_value(
+        "messaging.command_cooldown.in_progress_message"
+    )
     duplicate_window_seconds: DuplicateWindowConfig = Field(
         default_factory=DuplicateWindowConfig
     )
-    duplicate_message: str = "该指令重复发送；后续重复不再提醒。"
-    commands: dict[str, list[CommandCooldownWindowConfig]] = Field(default_factory=dict)
+    duplicate_message: str = default_value(
+        "messaging.command_cooldown.duplicate_message"
+    )
+    commands: dict[str, list[CommandCooldownWindowConfig]] = Field(
+        default_factory=lambda: default_value("messaging.command_cooldown.commands")
+    )
 
     @field_validator("duplicate_window_seconds", mode="before")
     @classmethod
     def migrate_duplicate_window(cls, value: object) -> object:
         if isinstance(value, (int, float)) and not isinstance(value, bool):
-            return {"taomee": value, "other_network": value, "local": 0}
+            return {"taomee": value, "other_network": value}
         return value
 
     @field_validator("cooldown_message")
@@ -227,35 +251,57 @@ class CommandCooldownConfig(BaseModel):
 
 
 class MessageAction(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
-    id: str = ""
-    name: str = ""
-    enabled: bool = True
-    feature: str = "text"
+    id: str = default_value("templates.MessageAction.id")
+    name: str = default_value("templates.MessageAction.name")
+    enabled: bool = default_value("templates.MessageAction.enabled")
+    feature: str = default_value("templates.MessageAction.feature")
     messages: list[str] = Field(min_length=1)
-    commands: NormalizedStringList = Field(default_factory=list)
-    keywords: NormalizedStringList = Field(default_factory=list)
-    match_mode: Literal["exact", "contains"] = "exact"
-    at_user_ids: QQReferenceList = Field(default_factory=list)
-    target_groups: QQReferenceList = Field(default_factory=list)
-    time: str = ""
+    commands: NormalizedStringList = Field(
+        default_factory=lambda: default_value("templates.MessageAction.commands")
+    )
+    keywords: NormalizedStringList = Field(
+        default_factory=lambda: default_value("templates.MessageAction.keywords")
+    )
+    match_mode: Literal["exact", "contains"] = default_value(
+        "templates.MessageAction.match_mode"
+    )
+    at_user_ids: QQReferenceList = Field(
+        default_factory=lambda: default_value("templates.MessageAction.at_user_ids")
+    )
+    target_groups: QQReferenceList = Field(
+        default_factory=lambda: default_value("templates.MessageAction.target_groups")
+    )
+    time: str = default_value("templates.MessageAction.time")
     day_of_week: str | None = None
-    subscription_id: str = ""
-    renderer: str = ""
-    renderer_parameters: dict[str, str] = Field(default_factory=dict)
-    unresolved_mentions: Literal["skip", "text"] = "skip"
-    mention_fallback_name: str = ""
+    subscription_id: str = default_value("templates.MessageAction.subscription_id")
+    renderer: str = default_value("templates.MessageAction.renderer")
+    renderer_parameters: dict[str, str] = Field(
+        default_factory=lambda: default_value(
+            "templates.MessageAction.renderer_parameters"
+        )
+    )
+    unresolved_mentions: Literal["skip", "text"] = default_value(
+        "templates.MessageAction.unresolved_mentions"
+    )
+    mention_fallback_name: str = default_value(
+        "templates.MessageAction.mention_fallback_name"
+    )
 
     @field_validator("time")
     @classmethod
     def normalize_time(cls, value: str) -> str:
+        if not value:
+            return value
         return normalize_daily_time_with_seconds(
             value, error_message=SCHEDULE_TIME_ERROR
         )
 
     @model_validator(mode="after")
     def validate_triggers(self) -> Self:
+        if "time" in self.model_fields_set and not self.time:
+            raise ValueError(SCHEDULE_TIME_ERROR)
         if not self.id:
             raise ValueError(COMMAND_ID_REQUIRED_ERROR)
         if not _SCHEDULE_ID_PATTERN.fullmatch(self.id):
@@ -292,7 +338,7 @@ class MessageAction(BaseModel):
     @classmethod
     def normalize_feature(cls, value: str) -> str:
         feature = value.strip()
-        return feature or "text"
+        return feature or default_value("templates.MessageAction.feature")
 
     @field_validator("messages")
     @classmethod
@@ -306,12 +352,16 @@ class MessageAction(BaseModel):
 class MessageMentionReplyAction(BaseModel):
     """Reply sequence triggered when one configured user mentions the bot."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
     id: str
-    name: str = ""
-    enabled: bool = True
-    users: NormalizedStringList = Field(default_factory=list)
+    name: str = default_value("templates.MessageMentionReplyAction.name")
+    enabled: bool = default_value("templates.MessageMentionReplyAction.enabled")
+    users: NormalizedStringList = Field(
+        default_factory=lambda: default_value(
+            "templates.MessageMentionReplyAction.users"
+        )
+    )
     messages: list[str] = Field(min_length=1)
 
     @field_validator("id", "name")
@@ -339,27 +389,25 @@ class MessageMentionReplyAction(BaseModel):
 
 
 class OutboundRateLimitWindowConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
     window_seconds: float = Field(gt=0)
     max_messages: int = Field(ge=1)
 
 
-def _default_outbound_rate_limit_windows() -> list[OutboundRateLimitWindowConfig]:
-    return [
-        OutboundRateLimitWindowConfig(window_seconds=60.0, max_messages=10),
-        OutboundRateLimitWindowConfig(window_seconds=600.0, max_messages=30),
-    ]
-
-
 class OutboundRateLimitConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
-    enabled: bool = False
+    enabled: bool = default_value("messaging.outbound_rate_limit.enabled")
     windows: list[OutboundRateLimitWindowConfig] = Field(
-        default_factory=_default_outbound_rate_limit_windows
+        default_factory=lambda: [
+            OutboundRateLimitWindowConfig.model_validate(item)
+            for item in default_value("messaging.outbound_rate_limit.windows")
+        ]
     )
-    cooldown_message: str = "本群机器人消息已达到发送额度，后续消息可能延迟或被抑制。"
+    cooldown_message: str = default_value(
+        "messaging.outbound_rate_limit.cooldown_message"
+    )
 
     @field_validator("cooldown_message")
     @classmethod
@@ -386,17 +434,18 @@ class OutboundRateLimitConfig(BaseModel):
 
 
 class PushUnsubscribeConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
-    commands: NormalizedStringList = Field(default_factory=lambda: ["td", "退订"])
+    commands: NormalizedStringList = Field(
+        default_factory=lambda: default_value("messaging.push_unsubscribe.commands")
+    )
     restore_commands: NormalizedStringList = Field(
-        default_factory=lambda: ["订阅", "恢复订阅", "推送管理"]
+        default_factory=lambda: default_value(
+            "messaging.push_unsubscribe.restore_commands"
+        )
     )
-    hint: str = "回复 TD 可管理推送订阅。"
-    group_hint: str = (
-        "发送 TD、订阅 或 推送管理 可查看本群推送订阅；"
-        "群主/管理员可切换开关，发送 推送时间 管理提醒时间。"
-    )
+    hint: str = default_value("messaging.push_unsubscribe.hint")
+    group_hint: str = default_value("messaging.push_unsubscribe.group_hint")
 
     @field_validator("hint", "group_hint")
     @classmethod
@@ -416,13 +465,26 @@ class PushUnsubscribeConfig(BaseModel):
 class ProactiveDeliveryConfig(BaseModel):
     """Bounded retry policy shared by all proactive message producers."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
-    max_attempts: int = Field(default=3, ge=1)
-    max_parallel_targets: int = -1
-    retry_batch_divisor: int = Field(default=2, ge=1)
-    retry_delay_seconds: float = Field(default=2.0, ge=0)
-    transport_failure_cooldown_seconds: float = Field(default=60.0, ge=0)
+    max_attempts: int = Field(
+        default=default_value("messaging.proactive_delivery.max_attempts"), ge=1
+    )
+    max_parallel_targets: int = default_value(
+        "messaging.proactive_delivery.max_parallel_targets"
+    )
+    retry_batch_divisor: int = Field(
+        default=default_value("messaging.proactive_delivery.retry_batch_divisor"), ge=1
+    )
+    retry_delay_seconds: float = Field(
+        default=default_value("messaging.proactive_delivery.retry_delay_seconds"), ge=0
+    )
+    transport_failure_cooldown_seconds: float = Field(
+        default=default_value(
+            "messaging.proactive_delivery.transport_failure_cooldown_seconds"
+        ),
+        ge=0,
+    )
 
     @field_validator("max_parallel_targets")
     @classmethod
@@ -433,45 +495,49 @@ class ProactiveDeliveryConfig(BaseModel):
 
 
 class RedPacketNoticeConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
-    enabled: bool = True
-    cooldown_seconds: float = Field(default=60.0, ge=0)
+    enabled: bool = default_value("messaging.red_packet_notice.enabled")
+    cooldown_seconds: float = Field(
+        default=default_value("messaging.red_packet_notice.cooldown_seconds"), ge=0
+    )
 
 
 class MeetingConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
-    number: str = ""
-    template: str = (
-        "腾讯会议\n腾讯会议号：{meeting_number}\n点击链接直接加入：{meeting_url}"
+    number: str = default_value("messaging.meeting.number")
+    template: str = default_value("messaging.meeting.template")
+    commands: NormalizedStringList = Field(
+        default_factory=lambda: default_value("messaging.meeting.commands")
     )
-    commands: NormalizedStringList = Field(default_factory=lambda: ["开播", "会议"])
 
 
 class TeamAuditWelcomeConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
-    enabled: bool = False
-    message: str = (
-        "欢迎加入战队审核群。\n"
-        "如果想加入战队，请先发送“米米号+你的米米号”查询个人信息，"
-        "方便管理员审核。\n"
-        "审核通过后，管理员会指引你加入主群和战队；入队完成后请退出审核群。\n"
-        "如果已经加入主群，或者不想加入战队，请退出本审核群。"
+    enabled: bool = default_value("messaging.team_audit_welcome.enabled")
+    message: str = default_value("messaging.team_audit_welcome.message")
+    followup_enabled: bool = default_value(
+        "messaging.team_audit_welcome.followup_enabled"
     )
-    followup_enabled: bool = True
-    followup_after_hours: float = Field(default=24.0, gt=0)
-    followup_message: str = (
-        "你加入战队审核群已经 {hours:g} 小时了，仍在审核群。\n"
-        "审核群仅供入队审核使用；如果已完成审核、已加入主群，"
-        "或不再申请加入战队，请退出本审核群。"
+    followup_after_hours: float = Field(
+        default=default_value("messaging.team_audit_welcome.followup_after_hours"), gt=0
     )
-    final_followup_enabled: bool = True
-    final_followup_after_hours: float = Field(default=48.0, gt=0)
-    final_followup_message: str = (
-        "你加入战队审核群已经 {hours:g} 小时了，仍然还在审核群。\n"
-        "如果已经加入主群，或者不想加入战队，请退出本审核群。"
+    followup_message: str = default_value(
+        "messaging.team_audit_welcome.followup_message"
+    )
+    final_followup_enabled: bool = default_value(
+        "messaging.team_audit_welcome.final_followup_enabled"
+    )
+    final_followup_after_hours: float = Field(
+        default=default_value(
+            "messaging.team_audit_welcome.final_followup_after_hours"
+        ),
+        gt=0,
+    )
+    final_followup_message: str = default_value(
+        "messaging.team_audit_welcome.final_followup_message"
     )
 
     @field_validator(
@@ -498,7 +564,7 @@ class TeamAuditWelcomeConfig(BaseModel):
 
 
 class MessageConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
     command_cooldown: CommandCooldownConfig = Field(
         default_factory=CommandCooldownConfig
@@ -515,9 +581,15 @@ class MessageConfig(BaseModel):
     red_packet_notice: RedPacketNoticeConfig = Field(
         default_factory=RedPacketNoticeConfig
     )
-    variables: dict[str, StrictStr] = Field(default_factory=dict)
-    messages: list[MessageAction] = Field(default_factory=list)
-    mention_replies: list[MessageMentionReplyAction] = Field(default_factory=list)
+    variables: dict[str, StrictStr] = Field(
+        default_factory=lambda: default_value("messaging.variables")
+    )
+    messages: list[MessageAction] = Field(
+        default_factory=lambda: default_value("messaging.messages")
+    )
+    mention_replies: list[MessageMentionReplyAction] = Field(
+        default_factory=lambda: default_value("messaging.mention_replies")
+    )
     meeting: MeetingConfig = Field(default_factory=MeetingConfig)
     team_audit_welcome: TeamAuditWelcomeConfig = Field(
         default_factory=TeamAuditWelcomeConfig

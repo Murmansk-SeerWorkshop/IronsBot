@@ -42,6 +42,7 @@ ironsbot-litehtml-core = { path = "packages/litehtml_core" }
 include = ["ironsbot*"]
 
 [tool.setuptools.package-data]
+"ironsbot.core" = ["defaults.toml"]
 ironsbot = [
     "services/bilibili/templates/*.j2",
     "integrations/assets/sendpic/*.png",

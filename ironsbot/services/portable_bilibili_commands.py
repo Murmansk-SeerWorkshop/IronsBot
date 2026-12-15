@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+from functools import partial
 from typing import TYPE_CHECKING, cast
 
 from ironsbot.core.outbound import OutboundMessage
@@ -38,6 +39,15 @@ def _can_read(
     return record is not None and record.uid in service.targets.query_uids(
         context.message.actor, context.message.conversation
     )
+
+
+async def _status(
+    service: BilibiliService,
+    text: str,
+    context: MessageInputContext,
+) -> OutboundMessage:
+    del text, context
+    return OutboundMessage.from_text(service.stats.format_status())
 
 
 def build_portable_bilibili_operations(
@@ -137,6 +147,7 @@ def build_portable_bilibili_operations(
         "bilibili.push_mode": push_mode,
         "bilibili.private_push_mode": push_mode,
         "bilibili.refresh": refresh,
+        "bilibili.status": partial(_status, service),
     }
     if features is None:
         return operations

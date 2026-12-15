@@ -149,6 +149,32 @@ def test_bili_config_defaults_to_no_monitored_account() -> None:
     assert config.push.summary_use_ai
 
 
+def test_edit_scope_intersects_monitored_accounts_and_replaces_default_uids(
+    tmp_path: Path,
+) -> None:
+    official = 1310714247
+    config = _bili_config(
+        accounts={
+            "official": {"uid": official},
+            FIRE_BILI_ALIAS: {"uid": FIRE_BILI_UID},
+        },
+        push={"accounts": [DEFAULT_BILI_ACCOUNT_ALIAS, "official"]},
+        edits={
+            "limit_per_uid": 3,
+            "uids": {
+                str(DEFAULT_BILI_ACCOUNT_UID): {},
+                str(FIRE_BILI_UID): {"limit": 2},
+            },
+        },
+    )
+    service = _target_service(config, _features(), tmp_path)
+    monitored = set(service.monitored_uids())
+    assert monitored == {DEFAULT_BILI_ACCOUNT_UID, official}
+    assert BiliConfig().edits.limits_for(monitored) == {official: 10}
+    assert config.edits.limits_for(monitored) == {DEFAULT_BILI_ACCOUNT_UID: 3}
+    assert _bili_config(edits={"uids": {}}).edits.limits_for(monitored) == {}
+
+
 def test_bili_push_lengths_allow_explicit_override() -> None:
     config = _bili_config(
         push={

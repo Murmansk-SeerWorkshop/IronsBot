@@ -16,19 +16,27 @@ from pydantic import (
 )
 from typing_extensions import Self
 
+from ironsbot.core.project_defaults import default_value
+
 BotReference = str | int
 
 
 class OneBotRoutingConfig(BaseModel):
     """Account ownership for OneBot ingress and proactive delivery."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
-    enabled: bool = False
+    enabled: bool = default_value("bot.onebot.routing.enabled")
     default_bot: BotReference | None = None
-    bot_aliases: dict[str, int] = Field(default_factory=dict)
-    groups: dict[str, BotReference] = Field(default_factory=dict)
-    users: dict[str, BotReference] = Field(default_factory=dict)
+    bot_aliases: dict[str, int] = Field(
+        default_factory=lambda: default_value("bot.onebot.routing.bot_aliases")
+    )
+    groups: dict[str, BotReference] = Field(
+        default_factory=lambda: default_value("bot.onebot.routing.groups")
+    )
+    users: dict[str, BotReference] = Field(
+        default_factory=lambda: default_value("bot.onebot.routing.users")
+    )
 
     @model_validator(mode="after")
     def validate_references(self) -> Self:
@@ -72,10 +80,12 @@ class OneBotRoutingConfig(BaseModel):
 
 
 class SelfCommandsConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
-    enabled: bool = False
-    prefixes: list[str] = Field(default_factory=lambda: ["演示 ", "示范 "])
+    enabled: bool = default_value("bot.onebot.self_commands.enabled")
+    prefixes: list[str] = Field(
+        default_factory=lambda: default_value("bot.onebot.self_commands.prefixes")
+    )
 
     @field_validator("prefixes")
     @classmethod
@@ -83,38 +93,54 @@ class SelfCommandsConfig(BaseModel):
         if not value or any(not prefix.strip() for prefix in value):
             msg = "self command prefixes must contain non-whitespace text"
             raise ValueError(msg)
-        return sorted(set(value), key=len, reverse=True)
+        return sorted(dict.fromkeys(value), key=len, reverse=True)
 
 
 class OneBotNoticePriorityConfig(BaseModel):
     """Relative ordering only for supported numeric-account notice handlers."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
-    poke_reply: int = Field(default=0, ge=0)
-    red_packet_notice: int = Field(default=5, ge=0)
-    team_audit: int = Field(default=90, ge=0)
+    poke_reply: int = Field(
+        default=default_value("bot.onebot.notice_priority.poke_reply"), ge=0
+    )
+    red_packet_notice: int = Field(
+        default=default_value("bot.onebot.notice_priority.red_packet_notice"), ge=0
+    )
+    team_audit: int = Field(
+        default=default_value("bot.onebot.notice_priority.team_audit"), ge=0
+    )
 
 
 class OneBotConfig(BaseModel):
     """OneBot ingress, identity observation and outbound policy."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
-    enabled: bool = True
-    send_messages: bool = True
-    identity_verification: bool = False
-    api_timeout: float | None = Field(default=30.0, gt=0, allow_inf_nan=False)
-    ws_urls: set[AnyWebsocketUrl] = Field(default_factory=set)
-    api_roots: dict[str, AnyHttpUrl] = Field(default_factory=dict)
-    nicknames: set[str] = Field(default_factory=set)
+    enabled: bool = default_value("bot.onebot.enabled")
+    send_messages: bool = default_value("bot.onebot.send_messages")
+    identity_verification: bool = default_value("bot.onebot.identity_verification")
+    api_timeout: float | None = Field(
+        default=default_value("bot.onebot.api_timeout"), gt=0, allow_inf_nan=False
+    )
+    ws_urls: set[AnyWebsocketUrl] = Field(
+        default_factory=lambda: set(default_value("bot.onebot.ws_urls"))
+    )
+    api_roots: dict[str, AnyHttpUrl] = Field(
+        default_factory=lambda: default_value("bot.onebot.api_roots")
+    )
+    nicknames: set[str] = Field(
+        default_factory=lambda: set(default_value("bot.onebot.nicknames"))
+    )
     http_secret: str = Field(default="", exclude=True, repr=False)
     routing: OneBotRoutingConfig = Field(default_factory=OneBotRoutingConfig)
     notice_priority: OneBotNoticePriorityConfig = Field(
         default_factory=OneBotNoticePriorityConfig
     )
     self_commands: SelfCommandsConfig = Field(default_factory=SelfCommandsConfig)
-    trusted_official_bots: dict[str, int] = Field(default_factory=dict)
+    trusted_official_bots: dict[str, int] = Field(
+        default_factory=lambda: default_value("bot.onebot.trusted_official_bots")
+    )
 
     @field_validator("nicknames")
     @classmethod

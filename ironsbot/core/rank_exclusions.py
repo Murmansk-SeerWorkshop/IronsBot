@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Stable configuration names and defaults for official-rank exclusions."""
 
+from ironsbot.core.project_defaults import default_value
+
 RANK_EXCLUSION_SUPPORTED_KEYS = (
     "图鉴积分",
     "成就点数",
@@ -28,44 +30,13 @@ RANK_EXCLUSION_CONFIG_KEY_BY_RANK = {
 
 # Accounts created for internal Taomee testing share the same registration time.
 # They are excluded from every public rank and the local sample.
-DEFAULT_TAOMEE_INTERNAL_USER_IDS = (
-    389438787,
-    963527044,
-    961510772,
-    914692158,
-    962236717,
-    960755946,
-    930395179,
-    964791989,
-    960957048,
-    962883553,
-    963833963,
-    963123185,
-    963190850,
-    961392272,
-    960351788,
-    964035946,
-    963236961,
-    961625369,
-    51010611,
+DEFAULT_TAOMEE_INTERNAL_USER_IDS = tuple(
+    default_value("seer.rank.exclusions.taomee_internal_user_ids")
 )
 
 # These are normal players whose pet collection totals are invalid. They remain
 # eligible for all other official ranks and local samples.
 DEFAULT_RANK_EXCLUSION_USER_IDS_BY_RANK = {
-    "精灵图鉴": (
-        75576625,
-        563101901,
-        941831079,
-        129030222,
-        962351895,
-        569440141,
-        141312889,
-        674021793,
-        163443467,
-        960649568,
-        206601225,
-        925171143,
-        810989428,
-    )
+    key: tuple(ids)
+    for key, ids in default_value("seer.rank.exclusions.user_ids_by_rank").items()
 }

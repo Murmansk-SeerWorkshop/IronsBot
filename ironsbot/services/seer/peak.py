@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable, Iterable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import timezone
+from enum import Enum
 from typing import TYPE_CHECKING, Literal, Protocol, cast
 
 from ironsbot.core import time
@@ -35,6 +36,7 @@ from ironsbot.services.seer.peak_modes import (
     PeakType as PeakType,  # noqa: PLC0414
 )
 from ironsbot.services.seer.rank_peak import datetime_to_sub_key
+from ironsbot.services.seer.render_fallbacks import peak_vote_text
 from ironsbot.services.seer.render_pipeline import RenderFailureError
 
 if TYPE_CHECKING:
@@ -120,6 +122,20 @@ class PeakVoteSnapshot:
 
 
 @dataclass(frozen=True, slots=True)
+class MasterVoteRound:
+    subkey: int
+    start_time: datetime
+    end_time: datetime
+    increase: tuple[PeakPetSnapshot, ...]
+    decrease: tuple[PeakPetSnapshot, ...]
+
+
+class MasterVoteStatus(Enum):
+    UNPUBLISHED = "unpublished"
+    INACTIVE = "inactive"
+
+
+@dataclass(frozen=True, slots=True)
 class PeakPeriodTimes:
     start_time: datetime
     end_time: datetime
@@ -131,6 +147,10 @@ class PeakRepository(Protocol):
     def master_pools(self) -> tuple[PeakPoolSnapshot, ...]: ...
 
     def votes(self) -> tuple[PeakVoteSnapshot, ...]: ...
+
+    def master_vote_round(self) -> MasterVoteRound | MasterVoteStatus: ...
+
+    def require_current(self) -> None: ...
 
     def period(
         self, *, monthly: bool, mode: PeakType = PeakType.STANDARD
@@ -234,6 +254,10 @@ def peak_pet_period(
 
 
 class PeakGame(Protocol):
+    async def get_cost_mode_vote(
+        self, adjust_type: int, sub_key: int, pet_count: int
+    ) -> list[RankEntry]: ...
+
     async def get_limit_pool_vote(self, sub_key: int) -> list[RankEntry]: ...
 
     async def get_semi_limit_pool_vote(self, sub_key: int) -> list[RankEntry]: ...
@@ -255,52 +279,6 @@ class PeakGame(Protocol):
         sub_key: int,
         peak_type: PeakType,
     ) -> tuple[list[PeakItemData], list[RankEntry]]: ...
-
-
-PEAK_POOL_COMMANDS = (
-    "竞技池",
-    "竞技池变化",
-    "巅峰竞技池",
-    "竞技精灵池",
-    "限制池",
-)
-PEAK_EXPERT_POOL_COMMANDS = (
-    "专家池",
-    "专家池变化",
-    "巅峰专家池",
-    "专家禁用池",
-)
-PEAK_MASTER_POOL_COMMANDS = (
-    "大师池",
-    "大师池变化",
-    "巅峰大师池",
-    "大师精灵池",
-    "新增大师池",
-    "每周大师池",
-    "本周大师池",
-    "更新大师池",
-)
-PEAK_VOTE_COMMANDS = ("巅峰投票", "巅峰票选", "巅峰池票选", "竞技池票选", "限制池票选")
-PEAK_SUIT_RANK_COMMANDS = tuple(f"{name}套装榜" for name in PEAK_TYPE_NAME_MAP.values())
-PEAK_TITLE_RANK_COMMANDS = tuple(
-    f"{name}称号榜" for name in PEAK_TYPE_NAME_MAP.values()
-)
-PEAK_PET_RANK_COMMANDS = tuple(
-    f"{name}精灵{period}榜"
-    for period in ("月", "总")
-    for name in PEAK_TYPE_NAME_MAP.values()
-)
-PEAK_QUERY_COMMANDS = (
-    *PEAK_POOL_COMMANDS,
-    *PEAK_EXPERT_POOL_COMMANDS,
-    *PEAK_MASTER_POOL_COMMANDS,
-    *PEAK_VOTE_COMMANDS,
-)
-PEAK_RANK_COMMANDS = (
-    *PEAK_SUIT_RANK_COMMANDS,
-    *PEAK_TITLE_RANK_COMMANDS,
-    *PEAK_PET_RANK_COMMANDS,
-)
 
 
 LIMIT_POOL_VOTE_COUNT = 2
@@ -325,6 +303,8 @@ class PeakVotePoolInput:
     period: str
     items: tuple[PeakVoteItemSnapshot, ...]
     pets: tuple[PeakPetSnapshot, ...]
+    mode: PeakType = PeakType.STANDARD
+    round_id: int = 0
 
 
 PeakVoteRenderer = Callable[
@@ -375,6 +355,7 @@ class PeakRenderSession:
 
 
 PeakRenderSessionFactory = Callable[[], AbstractContextManager[PeakRenderSession]]
+MasterVoteSource = Callable[[PeakRepository], MasterVoteRound | MasterVoteStatus | None]
 
 
 logger = logging.getLogger(__name__)
@@ -414,6 +395,22 @@ async def _render_peak_result(image: Awaitable[bytes], title: str) -> PeakQueryR
         return PeakQueryResult(message=f"❌{title}图片生成超时，请稍后再试。")
 
 
+async def render_vote_result(
+    renderer: PeakVoteRenderer,
+    pools: tuple[PeakVotePoolInput, ...],
+    generated_at: str,
+) -> PeakQueryResult:
+    title = "大师模式票选" if pools[0].mode is PeakType.MASTER else "巅峰投票"
+    result = await _render_peak_result(renderer(pools, generated_at), title)
+    # Guarded renderers already supply a fallback via RenderFailureError.
+    if result.message and not result.failed:
+        return PeakQueryResult(
+            message=f"{result.message}\n{peak_vote_text(pools, generated_at)}",
+            failed=True,
+        )
+    return result
+
+
 def normalize_peak_vote_time(value: datetime) -> datetime:
     if value.tzinfo is None or value.utcoffset() is None:
         return value.replace(tzinfo=timezone.utc).astimezone(time.TZ_CN)
@@ -432,31 +429,19 @@ def sort_peak_pool_votes_by_time(
     )
 
 
-def parse_peak_type(command: str) -> tuple[str, PeakType]:
-    if "大师" in command:
-        peak_type = PeakType.MASTER
-    elif "专家" in command:
-        peak_type = PeakType.EXPERT
-    elif "狂野" in command:
-        peak_type = PeakType.WILD
-    elif "竞技" in command:
-        peak_type = PeakType.STANDARD
-    else:
-        msg = f"无法从命令 {command} 中获取巅峰类型"
-        raise ValueError(msg)
-    return PEAK_TYPE_NAME_MAP[peak_type], peak_type
-
-
 class PeakQueryService:
     def __init__(
         self,
         repository: PeakRepository,
         headless: HeadlessService,
         render_session: PeakRenderSessionFactory,
+        *,
+        master_vote_round: MasterVoteSource | None = None,
     ) -> None:
         self._repository = repository
         self._headless = headless
         self._render_session = render_session
+        self._master_vote_round = master_vote_round
 
     async def pool(
         self,
@@ -623,7 +608,14 @@ class PeakQueryService:
     async def vote(
         self,
         progress: ProgressReporter,
+        *,
+        mode: PeakType = PeakType.STANDARD,
     ) -> PeakQueryResult:
+        if mode is PeakType.MASTER:
+            return await self._master_vote(progress)
+        if mode is not PeakType.STANDARD:
+            msg = f"unsupported vote mode: {mode}"
+            raise ValueError(msg)
         game, error = self._game()
         if game is None:
             return PeakQueryResult(message=error)
@@ -661,29 +653,39 @@ class PeakQueryService:
                         title=title,
                         period=period,
                         pets=vote.pets,
+                        mode=mode,
+                        round_id=vote.subkey,
                     )
                 )
             if not pools:
                 return PeakQueryResult(message="❌当前没有进行中的巅峰投票。")
             await progress("正在生成图片...")
-            return await _render_peak_result(
-                rendering.vote(
-                    tuple(pools),
-                    time.now(tz=time.TZ_CN).strftime("%Y-%m-%d %H:%M"),
-                ),
-                "巅峰投票",
+            return await render_vote_result(
+                rendering.vote,
+                tuple(pools),
+                time.now(tz=time.TZ_CN).strftime("%Y-%m-%d %H:%M"),
+            )
+
+    async def _master_vote(self, progress: ProgressReporter) -> PeakQueryResult:
+        from ironsbot.services.seer.peak_master_vote import query_master_vote
+
+        if self._master_vote_round is None:
+            return PeakQueryResult(message="大师模式票选数据暂不可用。", failed=True)
+        with self._render_session() as rendering:
+            return await query_master_vote(
+                rendering, self._master_vote_round, self._game, progress
             )
 
     async def item_rank(
         self,
-        command: str,
+        peak_type: PeakType,
         *,
         kind: Literal["套装", "称号"],
     ) -> PeakQueryResult:
         game, error = self._game()
         if game is None:
             return PeakQueryResult(message=error)
-        name, peak_type = parse_peak_type(command)
+        name = PEAK_TYPE_NAME_MAP[peak_type]
         source = self._repository.period(monthly=False, mode=peak_type)
         period = peak_pet_period(source, monthly=False)
         if period is None:
@@ -720,14 +722,15 @@ class PeakQueryService:
 
     async def pet_rank(
         self,
-        command: str,
+        peak_type: PeakType,
         progress: ProgressReporter,
+        *,
+        monthly: bool,
     ) -> PeakQueryResult:
         game, error = self._game()
         if game is None:
             return PeakQueryResult(message=error)
-        name, peak_type = parse_peak_type(command)
-        monthly = "月" in command
+        name = PEAK_TYPE_NAME_MAP[peak_type]
         with self._render_session() as rendering:
             period = peak_pet_period(
                 rendering.repository.period(monthly=monthly, mode=peak_type),
@@ -780,7 +783,9 @@ class PeakQueryService:
                 ),
                 pets=pets,
             )
-            return await _render_peak_result(rendering.pet(render_input), command)
+            return await _render_peak_result(
+                rendering.pet(render_input), f"{name}精灵{period.category}榜"
+            )
 
     def _game(self) -> tuple[PeakGame | None, str]:
         try:
