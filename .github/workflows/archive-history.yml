@@ -16,4 +16,4 @@ jobs:
       source_branch: main
       tooling_revision: ${{ github.sha }}
     secrets:
-      archive_deploy_key: ${{ secrets.HISTORY_ARCHIVE_SSH_KEY }}
+      archive_app_private_key: ${{ secrets.HISTORY_ARCHIVE_APP_PRIVATE_KEY }}
