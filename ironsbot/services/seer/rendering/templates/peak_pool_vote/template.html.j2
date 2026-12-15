@@ -136,7 +136,7 @@
 <body>
     <div class="container">
         <div class="page-header">
-            <div class="page-title">竞技池票选</div>
+            <div class="page-title">{{ vote_title }}</div>
             <div class="page-time">生成于 {{ generated_at }}</div>
         </div>
         {% for pool in pools %}
@@ -144,7 +144,7 @@
             <div class="pool-header">
                 <span class="pool-title">{{ pool.title }}</span>
                 <span class="pool-period">[{{ pool.period }}]</span>
-                <span class="pool-total">共 {{ pool.ranks|length }} 只 · {{ pool.total_votes }} 票</span>
+                <span class="pool-total">共 {{ pool.ranks|length }} 只 · {% if is_master %}合计热度 {{ pool.total_votes }}{% else %}{{ pool.total_votes }} 票{% endif %}</span>
             </div>
             <div class="rank-grid">
                 {% for rank in pool.ranks %}
@@ -157,7 +157,7 @@
                         <span class="percentage">{{ rank.percentage }}%</span>
                     </div>
                     <div class="pet-name">{{ rank.name }}</div>
-                    <div class="vote-score">得票数：{{ rank.score }}</div>
+                    <div class="vote-score">{% if is_master %}热度{% else %}得票数{% endif %}：{{ rank.score }}</div>
                 </div>
                 {% endfor %}
             </div>

@@ -18,16 +18,17 @@ from ironsbot.services.seer.errors import DATABASE_UNAVAILABLE_MESSAGE
 from ironsbot.services.seer.external_references import (
     SeerInfoReference,
     peak_rank_reference,
+    peak_vote_directory,
 )
-from ironsbot.services.seer.peak import (
-    PEAK_EXPERT_POOL_COMMANDS,
-    PEAK_MASTER_POOL_COMMANDS,
-    PEAK_PET_RANK_COMMANDS,
-    PEAK_POOL_COMMANDS,
-    PEAK_SUIT_RANK_COMMANDS,
-    PEAK_TITLE_RANK_COMMANDS,
-    PEAK_VOTE_COMMANDS,
-    parse_peak_type,
+from ironsbot.services.seer.peak import PeakQueryResult
+from ironsbot.services.seer.peak_modes import PeakType
+from ironsbot.services.seer.peak_requests import (
+    ItemRankRequest,
+    PetRankRequest,
+    PoolRequest,
+    VoteDirectory,
+    VoteRequest,
+    parse_peak_request,
 )
 from ironsbot.services.seer.query_commands import (
     BATTLE_EFFECT_QUERY,
@@ -55,7 +56,7 @@ if TYPE_CHECKING:
     from ironsbot.services.portable_reply import PortableOperation
     from ironsbot.services.seer.equipment import EquipmentKind
     from ironsbot.services.seer.external_references import SeerInfoReferences
-    from ironsbot.services.seer.peak import PeakQueryResult, PeakQueryService
+    from ironsbot.services.seer.peak import PeakQueryService
     from ironsbot.services.seer.player_id_resolver import PlayerIdResolver
     from ironsbot.services.seer.resources import SeerQueryResources
 
@@ -283,17 +284,22 @@ async def _peak_result(
     references: SeerInfoReferences | None,
     reference: SeerInfoReference,
 ) -> OutboundMessage:
+    is_vote = reference in (
+        SeerInfoReference.PEAK_VOTE,
+        SeerInfoReference.PEAK_MASTER_VOTE,
+    )
     try:
         result = await operation
     except DataUnavailableError:
-        return OutboundMessage.from_text(
-            DATABASE_UNAVAILABLE_MESSAGE, request_succeeded=False
-        )
+        result = PeakQueryResult(message=DATABASE_UNAVAILABLE_MESSAGE, failed=True)
+    except TimeoutError:
+        if not is_vote:
+            raise
+        result = PeakQueryResult(message="票选数据查询超时，请稍后再试。", failed=True)
     outbound = result.to_outbound()
     if (
         references is not None
-        and not result.message
-        and not result.failed
+        and (is_vote or (not result.message and not result.failed))
         and (url := references.url_for(reference))
     ):
         separator = "" if isinstance(outbound.parts[-1], BinaryImagePart) else "\n\n"
@@ -307,29 +313,31 @@ async def _peak_result(
 def build_peak_query_operation(
     service: PeakQueryService, references: SeerInfoReferences | None = None
 ) -> PortableOperation:
-    async def query(
-        text: str,
-        context: MessageInputContext,
-    ) -> OutboundMessage:
+    async def execute(text: str, context: MessageInputContext) -> PortableReply:
         del context
-        reference = SeerInfoReference.PEAK_POOL
-        if text in PEAK_POOL_COMMANDS:
-            operation = service.pool(expert=False, progress=_ignore_progress)
-        elif text in PEAK_EXPERT_POOL_COMMANDS:
-            operation = service.pool(expert=True, progress=_ignore_progress)
-        elif text in PEAK_MASTER_POOL_COMMANDS:
-            operation = service.master_pool(_ignore_progress)
-            reference = SeerInfoReference.PEAK_MASTER_POOL
-        elif text in PEAK_VOTE_COMMANDS:
-            operation = service.vote(_ignore_progress)
-            reference = SeerInfoReference.PEAK_VOTE
+        request = parse_peak_request(text)
+        if isinstance(request, VoteDirectory):
+            return PortableReply(OutboundMessage.from_text(peak_vote_directory()))
+        if isinstance(request, VoteRequest):
+            reference = {
+                PeakType.STANDARD: SeerInfoReference.PEAK_VOTE,
+                PeakType.MASTER: SeerInfoReference.PEAK_MASTER_VOTE,
+            }[request.mode]
+            operation = service.vote(_ignore_progress, mode=request.mode)
+        elif isinstance(request, PoolRequest):
+            if request.mode is PeakType.MASTER:
+                reference = SeerInfoReference.PEAK_MASTER_POOL
+                operation = service.master_pool(_ignore_progress)
+            else:
+                expert = {PeakType.STANDARD: False, PeakType.EXPERT: True}[request.mode]
+                reference = SeerInfoReference.PEAK_POOL
+                operation = service.pool(expert=expert, progress=_ignore_progress)
         else:
             msg = f"unsupported portable peak query command: {text!r}"
-            raise ValueError(msg)
-        return await _peak_result(operation, references, reference)
-
-    async def execute(text: str, context: MessageInputContext) -> PortableReply:
-        return await slow_operation_reply(query(text, context))
+            raise TypeError(msg)
+        return await slow_operation_reply(
+            _peak_result(operation, references, reference)
+        )
 
     return execute
 
@@ -337,28 +345,23 @@ def build_peak_query_operation(
 def build_peak_rank_operation(
     service: PeakQueryService, references: SeerInfoReferences | None = None
 ) -> PortableOperation:
-    async def query(
-        text: str,
-        context: MessageInputContext,
-    ) -> OutboundMessage:
+    async def execute(text: str, context: MessageInputContext) -> PortableReply:
         del context
-        if text in PEAK_SUIT_RANK_COMMANDS:
-            operation = service.item_rank(text, kind="套装")
-            category = "suit"
-        elif text in PEAK_TITLE_RANK_COMMANDS:
-            operation = service.item_rank(text, kind="称号")
-            category = "title"
-        elif text in PEAK_PET_RANK_COMMANDS:
-            operation = service.pet_rank(text, _ignore_progress)
+        request = parse_peak_request(text)
+        if isinstance(request, ItemRankRequest):
+            operation = service.item_rank(request.mode, kind=request.kind)
+            category = "suit" if request.kind == "套装" else "title"
+        elif isinstance(request, PetRankRequest):
+            operation = service.pet_rank(
+                request.mode, _ignore_progress, monthly=request.monthly
+            )
             category = "pet"
         else:
             msg = f"unsupported portable peak rank command: {text!r}"
-            raise ValueError(msg)
-        _, peak_type = parse_peak_type(text)
-        reference = peak_rank_reference(peak_type=peak_type.value, category=category)
-        return await _peak_result(operation, references, reference)
-
-    async def execute(text: str, context: MessageInputContext) -> PortableReply:
-        return await slow_operation_reply(query(text, context))
+            raise TypeError(msg)
+        reference = peak_rank_reference(peak_type=request.mode.value, category=category)
+        return await slow_operation_reply(
+            _peak_result(operation, references, reference)
+        )
 
     return execute
