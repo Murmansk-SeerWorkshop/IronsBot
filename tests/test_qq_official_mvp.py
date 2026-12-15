@@ -2884,8 +2884,9 @@ async def test_portable_router_limits_bilibili_refresh_to_superusers() -> None:
     async def notify_auth_invalid(_reason: str) -> None:
         return None
 
-    async def manual_refresh() -> str:
+    async def manual_refresh(*, authorized: bool) -> str:
         nonlocal refresh_calls
+        assert authorized
         refresh_calls += 1
         return "✅ 动态刷新完成。"
 

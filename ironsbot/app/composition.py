@@ -377,6 +377,7 @@ def build_application(settings: Settings) -> Application:  # noqa: PLR0915
     )
     ai_intent_actions = AiIntentActionExecutor(ai, promotions, team_resource)
     bilibili_monitor = build_bilibili_monitor(
+        http_clients=http_clients,
         service=bilibili,
         login=bilibili_login,
         subscriptions=subscriptions,

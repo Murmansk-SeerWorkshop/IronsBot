@@ -47,7 +47,10 @@ from ironsbot.integrations.seer_data.peak_pool_renderer import render_peak_pool
 from ironsbot.integrations.seer_data.peak_pool_vote_renderer import (
     render_peak_pool_vote,
 )
-from ironsbot.integrations.seer_data.peak_repository import PublishedPeakRepository
+from ironsbot.integrations.seer_data.peak_repository import (
+    PublishedPeakRepository,
+    published_master_vote_round,
+)
 from ironsbot.integrations.seer_data.pet_body_preparation import PetBodyPreparer
 from ironsbot.integrations.seer_data.pet_flip_repository import (
     PublishedPetFlipRepository,
@@ -690,6 +693,7 @@ def build_seer_components(  # noqa: PLR0913, PLR0915 - explicit composition boun
                 PublishedPeakRepository(seer_database),
                 headless,
                 peak_render_session,
+                master_vote_round=published_master_vote_round,
             ),
             mintmark,
             player,

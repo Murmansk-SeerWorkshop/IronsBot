@@ -26,13 +26,15 @@ from ironsbot.services.seer.data_query_commands import (
     NEW_CONTENT_COMMAND_SPECS,
     NEW_CONTENT_COMMANDS,
 )
-from ironsbot.services.seer.peak import (
+from ironsbot.services.seer.peak_requests import (
     PEAK_EXPERT_POOL_COMMANDS,
     PEAK_MASTER_POOL_COMMANDS,
+    PEAK_MASTER_VOTE_COMMANDS,
     PEAK_PET_RANK_COMMANDS,
     PEAK_POOL_COMMANDS,
     PEAK_QUERY_COMMANDS,
     PEAK_RANK_COMMANDS,
+    PEAK_STANDARD_VOTE_COMMANDS,
     PEAK_SUIT_RANK_COMMANDS,
     PEAK_TITLE_RANK_COMMANDS,
     PEAK_VOTE_COMMANDS,
@@ -306,6 +308,8 @@ def seer_command_contracts(
                         PEAK_EXPERT_POOL_COMMANDS[0],
                         PEAK_MASTER_POOL_COMMANDS[0],
                         PEAK_VOTE_COMMANDS[0],
+                        PEAK_STANDARD_VOTE_COMMANDS[0],
+                        PEAK_MASTER_VOTE_COMMANDS[0],
                     ),
                     "查询巅峰池和投票信息",
                     {
