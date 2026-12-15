@@ -27,6 +27,7 @@ from ironsbot.core.features import (
     SEER_FEATURES,
     Feature,
 )
+from ironsbot.core.project_defaults import default_value
 
 if TYPE_CHECKING:
     from ironsbot.config.models.settings import QQOfficialConfig
@@ -348,15 +349,33 @@ def _coerce_policy_mapping(value: object) -> dict[str, list[str]]:
 
 
 class HelpConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
-    ignored_plugins: NormalizedStringList = Field(default_factory=list)
-    poke_replies: dict[str, str] = Field(default_factory=dict)
-    poke_user_replies: dict[str, str] = Field(default_factory=dict)
-    hint_window_seconds: float = Field(default=60.0, gt=0)
-    hint_max_per_window: int = Field(default=3, ge=1)
-    new_command_initial_weight: float = Field(default=5.0, ge=1, allow_inf_nan=False)
-    new_command_half_life_days: float = Field(default=5.0, gt=0, allow_inf_nan=False)
+    ignored_plugins: NormalizedStringList = Field(
+        default_factory=lambda: default_value("features.help.ignored_plugins")
+    )
+    poke_replies: dict[str, str] = Field(
+        default_factory=lambda: default_value("features.help.poke_replies")
+    )
+    poke_user_replies: dict[str, str] = Field(
+        default_factory=lambda: default_value("features.help.poke_user_replies")
+    )
+    hint_window_seconds: float = Field(
+        default=default_value("features.help.hint_window_seconds"), gt=0
+    )
+    hint_max_per_window: int = Field(
+        default=default_value("features.help.hint_max_per_window"), ge=1
+    )
+    new_command_initial_weight: float = Field(
+        default=default_value("features.help.new_command_initial_weight"),
+        ge=1,
+        allow_inf_nan=False,
+    )
+    new_command_half_life_days: float = Field(
+        default=default_value("features.help.new_command_half_life_days"),
+        gt=0,
+        allow_inf_nan=False,
+    )
 
     @field_validator("poke_replies", "poke_user_replies")
     @classmethod
@@ -372,12 +391,18 @@ class HelpConfig(BaseModel):
 
 
 class FeatureConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
-    bundles: dict[str, list[str]] = Field(default_factory=dict)
-    group_policy: dict[str, list[str]] = Field(default_factory=dict)
-    user_policy: dict[str, list[str]] = Field(default_factory=dict)
-    superuser_bypass: bool = True
+    bundles: dict[str, list[str]] = Field(
+        default_factory=lambda: default_value("features.bundles")
+    )
+    group_policy: dict[str, list[str]] = Field(
+        default_factory=lambda: default_value("features.group_policy")
+    )
+    user_policy: dict[str, list[str]] = Field(
+        default_factory=lambda: default_value("features.user_policy")
+    )
+    superuser_bypass: bool = default_value("features.superuser_bypass")
     help: HelpConfig = Field(default_factory=HelpConfig)
 
     @field_validator("bundles", mode="before")

@@ -1,0 +1,768 @@
+# Project defaults. [templates] supplies fields for repeated records, not user tables.
+# Omission inherits a value. Explicit collections replace it, including [] and {}.
+[activity]
+enabled = true
+lead_hours = [
+    11,
+    1,
+]
+grace_minutes = 15
+only_shown = true
+message = "⏰ 本周活动将在约 {lead_hours} 小时后结束\n{activity_list}"
+notice_timeout_seconds = 8.0
+
+[templates.AiProviderConfig]
+thinking = false
+
+[templates.IdentityTarget.official]
+
+[templates.PromotionConfig]
+enabled = true
+url = ""
+append_to_push = false
+
+[templates.MessageAction]
+id = ""
+name = ""
+enabled = true
+feature = "text"
+commands = []
+keywords = []
+match_mode = "exact"
+at_user_ids = []
+target_groups = []
+time = ""
+subscription_id = ""
+renderer = ""
+unresolved_mentions = "skip"
+mention_fallback_name = ""
+
+[templates.MessageAction.renderer_parameters]
+
+[templates.MessageMentionReplyAction]
+name = ""
+enabled = true
+users = []
+
+[templates.RemoteBuildStepConfig]
+name = ""
+repository = ""
+workflow_id = ""
+ref = "main"
+timeout_seconds = 1200.0
+poll_interval_seconds = 10.0
+reuse_existing_run = true
+reuse_existing_run_max_age_seconds = 3600.0
+
+[templates.RemoteBuildStepConfig.inputs]
+
+[templates.RemoteBuildStepConfig.force_inputs]
+
+[templates.RemoteBuildConfig]
+enabled = false
+downstream_publication_pending = false
+steps = []
+
+[templates.DataSourceConfig]
+fingerprint_url = ""
+interval_minutes = 60
+interval_second = 0
+
+[templates.PlayerAccountConfig]
+aliases = []
+public = false
+
+[templates.LuckySkinWindowAccountConfig]
+watched_skin_ids = []
+
+[templates.QQOfficialAccountConfig]
+required = false
+app_id = ""
+proactive_messages = true
+custom_keyboards = false
+features = []
+
+[templates.QQOfficialAccountConfig.group_policy]
+
+[templates.QQOfficialAccountConfig.user_policy]
+
+[templates.AiIntentAction]
+id = ""
+enabled = true
+feature = "ai_intent"
+keywords = []
+intent = ""
+classifier_prompt = "You are a strict intent classifier for a chat bot.\nOnly output one word: yes or no.\nIntent definition: {intent}\nMessage: {message}\nDoes the message match the intent?"
+action = "message"
+message = ""
+messages = []
+promotion = ""
+reply_prompt = ""
+team_ids = []
+include_team_resource_notice = false
+exclude_commands = []
+
+# Named action templates apply only if the action is configured by the user.
+[templates.ai_actions.team_recommend]
+feature = "ai_intent_team_recommend"
+keywords = ["战队"]
+action = "team_recommend"
+intent = "Judge whether the message means the sender wants to join, apply for, or find a Seer team/guild. Answer yes only when the sender asks to join, asks whether they can enter, or asks how to apply. Answer no when the message only queries team data, discusses team resources, asks someone to buy resources, or casually mentions teams."
+
+[templates.ai_actions.keyword_info]
+action = "ai_reply"
+intent = "The message is asking for information or explanation about the configured keywords."
+reply_prompt = "You are IronsBot, a concise QQ group assistant.\nMatched action: {action_id}\nKeywords: {keywords}\nUser message: {message}\nReply briefly and directly. If real-time bot data is needed, say which bot command or feature should be used instead of inventing data."
+
+[templates.PicConfig]
+enabled = true
+aliases = []
+message_template = "{image}"
+
+[templates.bili_push_target]
+accounts = []
+modes = {}
+
+[templates.bili_category_subscription]
+categories = {}
+default_muted_categories = []
+
+[ai]
+provider_order = []
+prompt = "你是 IronsBot，一个接入 QQ 群的赛尔号信息查询机器人。回答应简洁、友好、诚实；无法确认时直接说明不确定，不要编造。"
+history_turns = 6
+memory = true
+memory_path = "data/ai_chat/memory.sqlite"
+memory_turns = 8
+memory_max_chars = 1200
+timeout = 45.0
+max_tokens = 800
+temperature = 0.7
+max_reply_chars = 1500
+admin_notice_cooldown_seconds = 600.0
+intent_actions_enabled = true
+
+[ai.providers]
+
+[ai.intent_actions]
+
+[features]
+superuser_bypass = true
+
+[features.help]
+ignored_plugins = []
+hint_window_seconds = 60.0
+hint_max_per_window = 3
+new_command_initial_weight = 5.0
+new_command_half_life_days = 5.0
+
+[features.help.poke_replies]
+
+[features.help.poke_user_replies]
+
+[features.bundles]
+
+[features.group_policy]
+
+[features.user_policy]
+
+[identities.groups]
+
+[identities.users]
+
+[messaging]
+messages = []
+mention_replies = []
+
+[messaging.command_cooldown]
+enabled = false
+windows = [
+    { window_seconds = 60.0, max_requests = 3 },
+    { window_seconds = 300.0, max_requests = 5 },
+]
+cooldown_message = "操作过于频繁，请 {remaining_seconds} 秒后再试。"
+in_progress_message = "该命令正在处理中，请等待当前操作完成。"
+duplicate_message = "该指令重复发送；后续重复不再提醒。"
+
+[messaging.command_cooldown.duplicate_window_seconds]
+taomee = 120.0
+local = 0.0
+other_network = 120.0
+
+[messaging.command_cooldown.commands]
+
+[messaging.outbound_rate_limit]
+enabled = false
+windows = [
+    { window_seconds = 60.0, max_messages = 10 },
+    { window_seconds = 600.0, max_messages = 30 },
+]
+cooldown_message = "本群机器人消息已达到发送额度，后续消息可能延迟或被抑制。"
+
+[messaging.push_unsubscribe]
+commands = [
+    "td",
+    "退订",
+]
+restore_commands = [
+    "订阅",
+    "恢复订阅",
+    "推送管理",
+]
+hint = "回复 TD 可管理推送订阅。"
+group_hint = "发送 TD、订阅 或 推送管理 可查看本群推送订阅；群主/管理员可切换开关，发送 推送时间 管理提醒时间。"
+
+[messaging.proactive_delivery]
+max_attempts = 3
+max_parallel_targets = -1
+retry_batch_divisor = 2
+retry_delay_seconds = 2.0
+transport_failure_cooldown_seconds = 60.0
+
+[messaging.red_packet_notice]
+enabled = true
+cooldown_seconds = 60.0
+
+[messaging.meeting]
+number = ""
+template = "腾讯会议\n腾讯会议号：{meeting_number}\n点击链接直接加入：{meeting_url}"
+commands = [
+    "开播",
+    "会议",
+]
+
+[messaging.team_audit_welcome]
+enabled = false
+message = "欢迎加入战队审核群。\n如果想加入战队，请先发送“米米号+你的米米号”查询个人信息，方便管理员审核。\n审核通过后，管理员会指引你加入主群和战队；入队完成后请退出审核群。\n如果已经加入主群，或者不想加入战队，请退出本审核群。"
+followup_enabled = true
+followup_after_hours = 24.0
+followup_message = "你加入战队审核群已经 {hours:g} 小时了，仍在审核群。\n审核群仅供入队审核使用；如果已完成审核、已加入主群，或不再申请加入战队，请退出本审核群。"
+final_followup_enabled = true
+final_followup_after_hours = 48.0
+final_followup_message = "你加入战队审核群已经 {hours:g} 小时了，仍然还在审核群。\n如果已经加入主群，或者不想加入战队，请退出本审核群。"
+
+[messaging.variables]
+
+[messaging.sendpic]
+local_root = "sendpic"
+
+[[messaging.sendpic.configs]]
+id = "study-table"
+backend = "builtin"
+command = "学习力"
+aliases = [
+    "学习力表",
+    "学习力表格",
+]
+mode = "single"
+image_file = "学习力表格.png"
+
+[[messaging.sendpic.configs]]
+id = "peak-guide"
+backend = "builtin"
+command = "巅峰姬"
+mode = "single"
+image_file = "巅峰姬.png"
+
+[[messaging.sendpic.configs]]
+id = "initiative"
+backend = "builtin"
+command = "必先"
+mode = "single"
+image_file = "必先.png"
+
+[[messaging.sendpic.configs]]
+id = "skill-stone"
+backend = "builtin"
+command = "技能石"
+mode = "single"
+image_file = "技能石.png"
+
+[[messaging.sendpic.configs]]
+id = "anniversary-random-table"
+backend = "builtin"
+command = "周年庆伪随机表"
+aliases = [
+    "伪随机表",
+]
+mode = "single"
+image_file = "周年庆伪随机表.png"
+
+[operations.data_sync]
+on_startup = true
+startup_trigger_remote_build = false
+interval_enabled = true
+
+[operations.data_sync.sources.seerapi]
+url = "https://github.com/Murmansk-SeerWorkshop/seerapi/releases/download/seerapi-data-latest/seerapi-data.sqlite"
+fingerprint_url = "https://github.com/Murmansk-SeerWorkshop/seerapi/releases/download/seerapi-data-latest/seerapi-data-verified.sha256"
+interval_minutes = 5
+local_path = "data/seerapi-data.sqlite"
+
+[operations.data_sync.sources.aliases]
+url = "https://github.com/Murmansk-SeerWorkshop/IronsBot/releases/download/alias-db-latest/aliases-data.sqlite"
+fingerprint_url = "https://github.com/Murmansk-SeerWorkshop/IronsBot/releases/download/alias-db-latest/aliases-data.sqlite.sha256"
+interval_minutes = 60
+local_path = "data/aliases-data.sqlite"
+
+[operations.startup_notice]
+enabled = true
+message = "机器人已开启。"
+delay = 0.0
+
+[operations.clock_check]
+enabled = true
+warning_threshold_seconds = 3.0
+timeout_seconds = 3.0
+
+[operations.docker_update]
+check_on_startup = true
+image = "murmansk5000/ironsbot:latest"
+container_name = "ironsbot"
+docker_socket_path = "/var/run/docker.sock"
+watchtower_image = "containrrr/watchtower:latest"
+watchtower_docker_api_version = "1.40"
+timeout_seconds = 300.0
+handoff_timeout_seconds = 90.0
+fallback_to_current_image_on_handoff_failure = true
+
+[operations.private_extensions]
+enabled = false
+image = "murmansk5000/ironsbot-private:latest"
+archive_path = "/ironsbot_extensions"
+data_path = "data/private_extensions"
+timeout_seconds = 60.0
+
+[operations.private_extensions.settings]
+
+[operations.restart]
+enabled = false
+times = "01:00:00"
+grace_seconds = 10.0
+signal_parent = true
+
+[operations.headless_notice]
+login_notice = true
+login_notice_message = "无头米米号登录未成功。\n米米号：{user_id}\n状态：{reason}\n依赖米米号登录的功能可能不可用；请检查账号、MD5密码、网络或赛尔号服务器状态。"
+state_notice = true
+state_offline_message = "无头米米号已掉线。\n米米号：{user_id}\n状态：{reason}\n来源：{source}"
+state_online_message = "无头米米号已恢复登录。\n米米号：{user_id}\n离线时长：{offline_duration}\n来源：{source}"
+reconnect_check_times = "00:05:00"
+
+[operations.headless]
+accounts = []
+login_server_addr = "https://seer-login-ip.61.com/unity-ip.txt"
+heartbeat_interval = 300
+request_timeout_seconds = 20.0
+reconnect_retries = -1
+reconnect_delay = 5.0
+reconnect_delay_max = 120.0
+
+[pet_config]
+enabled = true
+image_dir = "data/pet_configs"
+route_priority = [
+    "image",
+    "notice",
+]
+deny_message = ""
+
+[seer]
+player_accounts = []
+
+[seer.player]
+timeout_seconds = 30
+detail_timeout_seconds = 90
+sections = [
+    "basic",
+    "appearance",
+    "social",
+    "collection",
+    "rank",
+    "autocard",
+    "somua",
+    "local_rank",
+    "achievement",
+    "peak",
+    "titles",
+    "pets",
+    "stages",
+    "battle",
+    "raw",
+]
+
+[seer.player.binding]
+change_cooldown_days = 3
+allow_unbound_numeric_queries = true
+allow_unbound_alias_queries = true
+allow_unbound_member_queries = false
+allow_others_superuser_bound_shortcuts = false
+
+[seer.player.query_limits]
+enabled = true
+bound_default_daily_limit = 60
+bound_other_daily_limit = 60
+unbound_daily_limit = 30
+superuser_bypass = true
+
+[seer.player.request_protection]
+enabled = true
+max_queued_queries = 3
+base_request_interval_seconds = 1.2
+disconnect_pause_seconds = 60.0
+repeat_disconnect_window_seconds = 600.0
+repeat_disconnect_pause_seconds = 300.0
+superuser_priority = true
+superuser_bypass_pause = true
+
+[seer.player.background_refresh]
+enabled = false
+cache_ttl_seconds = 300.0
+
+[seer.team]
+timeout_seconds = 20
+sections = [
+    "basic",
+    "resource",
+    "text",
+]
+
+[seer.mintmark]
+merge_connected = true
+
+[seer.rank]
+limit = 10000
+online_limit = 2000
+page_size = 100
+display_limit = 10
+max_display_limit = 100
+page_cache = true
+page_cache_ttl_seconds = 3600
+allow_stale_cache = true
+score_search_probe_limit = 32
+score_search_tie_page_limit = 5
+page_cache_path = "data/seer/rank_page_cache.sqlite"
+
+[seer.rank.page_refresh]
+enabled = true
+target_limit = 50000
+stale_age_weight = 0.08
+stale_age_max_multiplier = 5.0
+page_size = 100
+pages_per_run = 10
+pages_per_run_min = 0
+interval_minutes = 0
+interval_offset_minutes = 0
+interval_offset_seconds = 0
+schedule_jitter_seconds = 0
+request_interval_seconds = 0.0
+request_jitter_seconds = 0.0
+active_start = ""
+active_end = ""
+times = [
+    "01:15:00",
+    "01:45:00",
+    "02:15:00",
+    "02:45:00",
+    "03:15:00",
+    "03:45:00",
+    "04:15:00",
+    "04:45:00",
+]
+rank_keys = [
+    "图鉴积分",
+    "成就点数",
+    "精灵图鉴",
+    "皮肤图鉴",
+    "套装图鉴",
+    "部件图鉴",
+    "座驾图鉴",
+    "刻印图鉴",
+    "群星牌",
+    "竞技段位",
+    "狂野段位",
+    "专家段位",
+    "大师段位",
+]
+refresh_stale_after_hours = 24
+
+[seer.rank.page_refresh.target_limits]
+
+[seer.rank.page_refresh.score_cutoffs]
+"群星牌" = 1000
+
+[seer.rank.player_lookup]
+page_timeout_seconds = 8
+recent_cache_max_age_seconds = 600
+recent_cache_anchor_timeout_seconds = 5
+total_timeout_seconds = 60
+page_retry_count = 1
+
+[seer.rank.exclusions]
+taomee_internal_user_ids = [
+    389438787,
+    963527044,
+    961510772,
+    914692158,
+    962236717,
+    960755946,
+    930395179,
+    964791989,
+    960957048,
+    962883553,
+    963833963,
+    963123185,
+    963190850,
+    961392272,
+    960351788,
+    964035946,
+    963236961,
+    961625369,
+    51010611,
+]
+
+[seer.rank.exclusions.user_ids_by_rank]
+"精灵图鉴" = [
+    75576625,
+    563101901,
+    941831079,
+    129030222,
+    962351895,
+    569440141,
+    141312889,
+    674021793,
+    163443467,
+    960649568,
+    206601225,
+    925171143,
+    810989428,
+]
+
+[seer.rank.lookup_limits]
+
+[seer.rank.display_limits]
+
+[seer.local_rank]
+enabled = true
+max_players = 5000
+batch_limit = 100
+auto_refresh = true
+time = "03:30:00"
+refresh_limit = 300
+refresh_max_age_hours = 24
+refresh_interval_seconds = 0.5
+path = "data/seer/player_query_cache.sqlite"
+
+[seer.team_resource]
+enabled = true
+times = []
+commands = [
+    "战队",
+]
+default_threshold = 1000
+default_at_users = []
+query_timeout_seconds = 20
+resource_line = "查到了战队 {team_name}（{team_id}）资源是 {resource}，低于阈值 {threshold}。"
+resource_message = "出来买资源，别逼我求你😡"
+
+[seer.render]
+final_cache_max_size_mb = 500
+native_timeout_seconds = 45.0
+asset_memory_max_size_mb = 128
+asset_cache_max_size_mb = 1000
+asset_fetch_max_concurrent = 4
+asset_negative_ttl_seconds = 300.0
+
+[seer.season]
+autocard_name = "群星牌赛季"
+
+[seer.external_references]
+player_query = true
+team_query = true
+server_status = true
+weekly_preview = true
+bilibili_history = true
+peak_pool = true
+peak_vote = true
+peak_player_rank = true
+peak_suit_rank = true
+peak_title_rank = true
+peak_pet_rank = true
+
+[seer.new_content]
+expanded_categories = []
+auto_expand_max_items = 5
+
+[seer.player_account_aliases]
+
+[seer.lucky_skin_window]
+enabled = false
+time = "00:01:05"
+timezone = "Asia/Shanghai"
+timeout_seconds = 15.0
+verify_onebot_history = false
+accounts = []
+
+[bot]
+environment = "prod"
+host = "0.0.0.0"
+port = 8080
+log_level = "INFO"
+command_start = [
+    "/",
+    "",
+]
+admin_commands_in_groups = true
+plugin_manifest = "full"
+use_default_for_unconfigured_targets = false
+superusers = []
+
+[bot.logging]
+file_enabled = false
+file_level = "INFO"
+error_file_enabled = false
+rotation = "00:00"
+retention = "30 days"
+
+[bot.qq_official]
+sandbox = false
+startup_timeout_seconds = 15.0
+default_account = ""
+
+[bot.qq_official.group_routes]
+
+[bot.qq_official.private_routes]
+
+[bot.qq_official.accounts]
+
+[bot.onebot]
+enabled = true
+send_messages = true
+identity_verification = false
+api_timeout = 30.0
+ws_urls = []
+nicknames = []
+
+[bot.onebot.routing]
+enabled = false
+
+[bot.onebot.routing.bot_aliases]
+
+[bot.onebot.routing.groups]
+
+[bot.onebot.routing.users]
+
+[bot.onebot.self_commands]
+enabled = false
+prefixes = [
+    "演示 ",
+    "示范 ",
+]
+
+[bot.onebot.notice_priority]
+poke_reply = 0
+red_packet_notice = 5
+team_audit = 90
+
+[bot.onebot.api_roots]
+
+[bot.onebot.trusted_official_bots]
+
+[paths]
+log_file = "logs/ironsbot.log"
+error_log_file = "logs/ironsbot.error.log"
+cache_root = "cache"
+qq_state = "data/state/qq_state.sqlite"
+runtime_state = "data/state/runtime_state.sqlite"
+
+[promotions]
+
+[bilibili]
+login_notice_cooldown_seconds = 300.0
+
+[bilibili.accounts]
+
+[bilibili.storage]
+data_dir = "data/bilibili_monitor"
+history_max_items = 1000
+
+[bilibili.polling]
+default_minutes = 30
+check_second = 5
+windows = [
+    { start = "07:00", end = "23:00", minutes = 5 },
+]
+
+[[bilibili.polling.boost_windows]]
+start = "10:00:00"
+end = "20:30:00"
+interval_minutes = 30
+offset_seconds = [
+    5,
+    20,
+    60,
+]
+
+[bilibili.push]
+mode = "full"
+accounts = []
+content_max_chars = 400
+summary_max_chars = 250
+summary_use_ai = true
+combine_images = true
+
+[bilibili.push.modes]
+
+[bilibili.push.groups]
+
+[bilibili.push.users]
+
+[bilibili.filters]
+suppress_push_patterns = [
+    "恭喜",
+    "恭喜.*获得",
+    "记得及时查看私信通知",
+    "中奖",
+    "抽奖结果",
+]
+
+[bilibili.category_subscriptions]
+enabled = true
+
+[bilibili.category_subscriptions.accounts]
+
+[bilibili.detail_backoff]
+enabled = false
+cooldown_seconds = [
+    600,
+    1800,
+]
+identity_window_seconds = 300
+identity_distinct_limit = 3
+identity_pause_seconds = 1800
+identity_retry_seconds = 3600
+
+[bilibili.edits]
+concurrency = 2
+limit_per_uid = 10
+
+[bilibili.edits.uids.1310714247]
+
+[bilibili.follow_feed]
+comparison_minutes = 30
+enabled = false
+verify_interval_minutes = 60
+max_pages = 5
+
+[bilibili.live_socket]
+enabled = false
+uids = []
+healthy_poll_seconds = 600
+heartbeat_seconds = 30
+reconnect_seconds = [
+    5,
+    15,
+    30,
+    60,
+    120,
+]
