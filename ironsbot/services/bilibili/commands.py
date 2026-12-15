@@ -7,6 +7,7 @@ from ironsbot.core.commands import command_text_matches, strip_command_prefix
 
 DYNAMIC_MENU_COMMANDS = ("动态",)
 DYNAMIC_UPDATE_COMMANDS = ("动态刷新", "动态更新", "刷新动态", "更新动态")
+BILI_STATUS_COMMANDS = ("B站状态",)
 BILI_ACCOUNT_COMMANDS = ("B站账号", "B站账户", "b站账号", "b站账户")
 BILI_PUSH_MODE_COMMANDS = (
     "B站推送模式",

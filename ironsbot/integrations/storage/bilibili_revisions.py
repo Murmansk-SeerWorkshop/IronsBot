@@ -8,9 +8,11 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from ironsbot.integrations.storage.sqlite import open_sqlite_connection
+from ironsbot.core.project_defaults import default_value
+from ironsbot.integrations.storage.sqlite import SqliteDatabase
 from ironsbot.services.bilibili.parser import dynamic_content
 from ironsbot.services.bilibili.revisions import (
+    FIRST_DELIVERY_RETENTION,
     REVISION_META,
     REVISION_RETENTION,
     clean_revision,
@@ -20,6 +22,7 @@ from ironsbot.services.bilibili.revisions import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from pathlib import Path
 
 
@@ -29,7 +32,7 @@ class SqliteBiliRevisionStore:
 
     def __post_init__(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with open_sqlite_connection(self.path) as db:
+        with SqliteDatabase(self.path).connect() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS dynamic_revision_heads (
                     id TEXT PRIMARY KEY, uid INTEGER NOT NULL, pub_ts REAL NOT NULL,
@@ -43,6 +46,73 @@ class SqliteBiliRevisionStore:
                 CREATE TABLE IF NOT EXISTS dynamic_revision_seeds (
                     id TEXT PRIMARY KEY);
             """)
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='dynamic_revision_scope'"
+            ).fetchone():
+                # Do not re-open an unregistered event that expired under the old TTL.
+                db.execute(
+                    "UPDATE dynamic_revision_events SET registered=1 "
+                    "WHERE registered=0 AND pub_ts<=?",
+                    (time.time() - FIRST_DELIVERY_RETENTION,),
+                )
+                db.execute(
+                    "CREATE TABLE dynamic_revision_scope(uid INTEGER PRIMARY KEY)"
+                )
+                db.execute(
+                    "INSERT INTO dynamic_revision_scope "
+                    "SELECT DISTINCT uid FROM dynamic_revision_heads"
+                )
+
+    def sync_uids(self, uids: set[int]) -> None:
+        """Removal invalidates edits; re-adding must not reuse an old sequence."""
+        with SqliteDatabase(self.path).connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            previous = {
+                row[0] for row in db.execute("SELECT uid FROM dynamic_revision_scope")
+            }
+            if uids == previous:
+                return
+            removed = previous - uids
+            db.executemany(
+                "DELETE FROM dynamic_revision_scope WHERE uid=?",
+                [(uid,) for uid in removed],
+            )
+            db.executemany(
+                "INSERT INTO dynamic_revision_scope VALUES (?)",
+                [(uid,) for uid in uids - previous],
+            )
+            if not removed:
+                return
+            db.execute(
+                "INSERT OR IGNORE INTO dynamic_revision_seeds "
+                "SELECT id FROM dynamic_revision_heads "
+                "WHERE uid NOT IN (SELECT uid FROM dynamic_revision_scope)"
+            )
+            db.execute(
+                "UPDATE dynamic_revision_events SET registered=1 "
+                "WHERE registered=0 AND source_id IN "
+                "(SELECT id FROM dynamic_revision_heads "
+                "WHERE uid NOT IN (SELECT uid FROM dynamic_revision_scope))"
+            )
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='stages'").fetchone():
+                # Preserve in-flight receipts; even a late retryable failure must
+                # not reopen this edit when the publisher is added back.
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS "
+                    "dynamic_revoked_edits(id TEXT PRIMARY KEY)"
+                )
+                db.execute(
+                    "INSERT OR IGNORE INTO dynamic_revoked_edits "
+                    "SELECT id FROM deliveries WHERE json_extract(payload,"
+                    "'$.item._ironsbot_edit.key')=id AND json_extract(payload,'$.uid') "
+                    "NOT IN (SELECT uid FROM dynamic_revision_scope)"
+                )
+                db.execute(
+                    "UPDATE stages SET state='skipped' "
+                    "WHERE state IN ('pending','waiting','retry') AND dynamic_id IN "
+                    "(SELECT id FROM dynamic_revoked_edits)"
+                )
 
     def observe(
         self,
@@ -62,7 +132,7 @@ class SqliteBiliRevisionStore:
             return None
         item = clean_revision(item)
         signature = visible_signature(item)
-        with open_sqlite_connection(self.path) as db:
+        with SqliteDatabase(self.path).connect() as db:
             db.execute("BEGIN IMMEDIATE")
             previous = db.execute(
                 "SELECT sequence,signature,item,delivery_key,uid,pub_ts "
@@ -84,15 +154,15 @@ class SqliteBiliRevisionStore:
                     "INSERT INTO dynamic_revision_seeds VALUES (?)", (source_id,)
                 )
             if previous is not None and previous[1] == signature:
-                db.execute(
-                    "UPDATE dynamic_revision_heads SET checked=? WHERE id=?",
-                    (now, source_id),
-                )
+                # A repeated feed summary is not a fresh detail check. Only due()
+                # advances review priority for an otherwise unchanged snapshot.
                 return None
             changed = previous is not None and not seeded
-            sequence = previous[0] + 1 if changed else 0
-            key = f"{source_id}:edit:{sequence}" if changed else source_id
+            sequence = previous[0] if previous is not None else 0
+            key = previous[3] if previous is not None else source_id
             if changed:
+                sequence += 1
+                key = f"{source_id}:edit:{sequence}"
                 before = json.loads(previous[2])
                 edited = {
                     **item,
@@ -130,7 +200,7 @@ class SqliteBiliRevisionStore:
 
     def pending(self, *, clock: float | None = None) -> list[dict[str, Any]]:
         now = time.time() if clock is None else clock
-        with open_sqlite_connection(self.path) as db:
+        with SqliteDatabase(self.path).connect() as db:
             return [
                 json.loads(row[0])
                 for row in db.execute(
@@ -141,22 +211,37 @@ class SqliteBiliRevisionStore:
             ]
 
     def acknowledge(self, key: str) -> None:
-        with open_sqlite_connection(self.path) as db:
+        with SqliteDatabase(self.path).connect() as db:
             db.execute(
                 "UPDATE dynamic_revision_events SET registered=1 WHERE key=?", (key,)
             )
 
     def due(
-        self, excluded: set[str], *, clock: float | None = None
+        self,
+        excluded: set[str],
+        *,
+        clock: float | None = None,
+        limits: Mapping[int, int] | None = None,
     ) -> list[tuple[str, int]]:
         now = time.time() if clock is None else clock
-        with open_sqlite_connection(self.path) as db:
+        with SqliteDatabase(self.path).connect() as db:
+            db.execute("BEGIN IMMEDIATE")
             rows = db.execute(
-                "SELECT id,uid FROM dynamic_revision_heads WHERE pub_ts>? "
+                "SELECT id,uid FROM dynamic_revision_heads "
+                "WHERE pub_ts>? AND pub_ts<=? "
                 "ORDER BY checked,id",
-                (now - REVISION_RETENTION,),
+                (now - REVISION_RETENTION, now),
             )
-            selected = [(row[0], row[1]) for row in rows if row[0] not in excluded][:10]
+            remaining = dict(limits) if limits is not None else {}
+            selected: list[tuple[str, int]] = []
+            for source_id, uid in rows:
+                if source_id in excluded:
+                    continue
+                if limits is None and uid not in remaining:
+                    remaining[uid] = default_value("bilibili.edits.limit_per_uid")
+                if remaining.get(uid, 0) > 0:
+                    selected.append((source_id, uid))
+                    remaining[uid] -= 1
             db.executemany(
                 "UPDATE dynamic_revision_heads SET checked=? WHERE id=?",
                 [(now, source_id) for source_id, _uid in selected],
@@ -165,7 +250,7 @@ class SqliteBiliRevisionStore:
 
     def prune(self, *, clock: float | None = None) -> None:
         now = time.time() if clock is None else clock
-        with open_sqlite_connection(self.path) as db:
+        with SqliteDatabase(self.path).connect() as db:
             for table in ("dynamic_revision_heads", "dynamic_revision_events"):
                 db.execute(
                     f"DELETE FROM {table} WHERE pub_ts<=?", (now - REVISION_RETENTION,)

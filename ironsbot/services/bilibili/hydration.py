@@ -33,6 +33,35 @@ def detail_item(response: DynamicDetailResponse) -> dict[str, Any] | None:
     return item if isinstance(item, dict) else None
 
 
+def opus_body_without_media(item: dict[str, Any]) -> str | None:
+    """Only a complete Opus summary can augment the original draw attachment."""
+    modules = item.get("modules")
+    dynamic = modules.get("module_dynamic") if isinstance(modules, dict) else None
+    major = dynamic.get("major") if isinstance(dynamic, dict) else None
+    opus = major.get("opus") if isinstance(major, dict) else None
+    if not isinstance(opus, dict) or "pics" in opus:
+        return None
+    summary = opus.get("summary")
+    if not isinstance(summary, dict) or summary.get("has_more"):
+        return None
+    text = summary.get("text")
+    return text if isinstance(text, str) and text.strip() else None
+
+
+def fill_empty_draw_body(item: dict[str, Any], body: str) -> dict[str, Any]:
+    modules = item.get("modules")
+    if not isinstance(modules, dict) or dynamic_content(item):
+        return item
+    dynamic = modules.get("module_dynamic")
+    if not isinstance(dynamic, dict):
+        return item
+    major = dynamic.get("major")
+    if not isinstance(major, dict) or not isinstance(major.get("draw"), dict):
+        return item
+    augmented = {**dynamic, "desc": {"text": body}}
+    return {**item, "modules": {**modules, "module_dynamic": augmented}}
+
+
 async def hydrate_dynamic_item(  # noqa: PLR0911 - validation exits preserve source
     item: dict[str, Any],
     *,

@@ -13,6 +13,7 @@ from ironsbot.core.command_catalog import (
 from ironsbot.services.bilibili.commands import (
     BILI_ACCOUNT_COMMANDS,
     BILI_PUSH_MODE_COMMANDS,
+    BILI_STATUS_COMMANDS,
     DYNAMIC_MENU_COMMANDS,
     DYNAMIC_UPDATE_COMMANDS,
     is_dynamic_update_text,
@@ -109,6 +110,18 @@ def bilibili_command_contracts() -> tuple[CommandContract, ...]:
             "超级管理员",
             "bili_push",
             (
+                (
+                    "bilibili.status",
+                    BILI_STATUS_COMMANDS,
+                    "查看本次运行的 B 站请求与风控统计",
+                    {
+                        "management": True,
+                        "access": (CommandAccess(audience="superuser"),),
+                        "routing_matcher": normalized_command_input_matcher(
+                            BILI_STATUS_COMMANDS
+                        ),
+                    },
+                ),
                 (
                     "bilibili.refresh",
                     tuple(f"/{command}" for command in DYNAMIC_UPDATE_COMMANDS[:1]),

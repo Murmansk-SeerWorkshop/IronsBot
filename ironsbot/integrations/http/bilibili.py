@@ -1,8 +1,8 @@
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable
 from typing import Any
 
-from httpx import AsyncClient
+from httpx import AsyncClient, HTTPError
 
 from ironsbot.integrations.http.bilibili_body import (
     article_body,
@@ -12,11 +12,21 @@ from ironsbot.integrations.http.bilibili_body import (
     replace_article_body,
     replace_opus_summary,
 )
+from ironsbot.integrations.http.bilibili_request import request_json
 from ironsbot.services.bilibili.auth import (
     BiliLoginPollResponse,
     LoginQrRequest,
     parse_bili_login_qrcode_response,
 )
+from ironsbot.services.bilibili.http_stats import (
+    BiliHttpStats,
+    BiliRequestKind,
+    BiliRequestOutcome,
+)
+from ironsbot.services.bilibili.hydration import opus_body_without_media
+from ironsbot.services.bilibili.parser import dynamic_id as item_id
+from ironsbot.services.bilibili.parser import item_author_mid
+from ironsbot.services.bilibili.revisions import complete_revision
 from ironsbot.services.bilibili.service import BiliFeedResponse
 
 LIST_URL = "https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/all"
@@ -32,120 +42,172 @@ QR_POLL_URL = "https://passport.bilibili.com/x/passport-login/web/qrcode/poll"
 logger = logging.getLogger(__name__)
 
 
-async def fetch_bili_feed(client: AsyncClient, cookie: str) -> BiliFeedResponse:
-    headers = _dynamic_headers(cookie, referer="https://t.bilibili.com/")
-    response = await client.get(
+def _feed_valid(payload: Any) -> bool:
+    items = payload["data"].get("items")
+    return isinstance(items, list) and all(
+        isinstance(item, dict) and item_id(item) for item in items
+    )
+
+
+async def fetch_bili_feed(
+    client: AsyncClient,
+    cookie: str,
+    *,
+    stats: BiliHttpStats | None = None,
+    offset: str = "",
+) -> BiliFeedResponse:
+    params = {"type": "all", "features": OPUS_STYLE_FEATURE}
+    if offset:
+        params["offset"] = offset
+    result = await request_json(
+        client,
         LIST_URL,
-        params={"type": "all", "features": OPUS_STYLE_FEATURE},
-        headers=headers,
+        BiliRequestKind.FEED,
+        stats,
+        _feed_valid,
+        params=params,
+        headers=_dynamic_headers(cookie, referer="https://t.bilibili.com/"),
         timeout=10.0,
         follow_redirects=True,
     )
-    data: Any = response.json()
-    return BiliFeedResponse(response.status_code, data)
+    return BiliFeedResponse(result.status, result.payload)
 
 
-async def _complete_opus_body(
-    client: AsyncClient,
-    cookie: str,
-    dynamic_id: str,
-    detail: object,
-) -> object:
-    try:
-        response = await client.get(
-            OPUS_DETAIL_URL,
-            params={"id": dynamic_id},
-            headers=_dynamic_headers(
-                cookie, referer=f"https://www.bilibili.com/opus/{dynamic_id}"
-            ),
-            timeout=10.0,
-            follow_redirects=True,
-        )
-        payload = response.json()
-    except Exception:
-        logger.exception("Bilibili Opus completion request failed: id=%s", dynamic_id)
-        return detail
-    body = opus_body(payload)
-    if response.status_code == HTTP_OK and _api_code(payload) == 0 and body:
-        return replace_opus_summary(detail, body)
-    logger.warning(
-        "Bilibili Opus completion unavailable: id=%s http=%s code=%s",
-        dynamic_id,
-        response.status_code,
-        _api_code(payload),
+async def fetch_bili_update(
+    client: AsyncClient, cookie: str, baseline: str, *, stats: BiliHttpStats
+) -> BiliFeedResponse:
+    def valid(payload: Any) -> bool:
+        count = payload["data"].get("update_num")
+        return type(count) is int and count >= 0
+
+    result = await request_json(
+        client,
+        f"{LIST_URL}/update",
+        BiliRequestKind.FEED,
+        stats,
+        valid,
+        params={"type": "all", "update_baseline": baseline},
+        headers=_dynamic_headers(cookie, referer="https://t.bilibili.com/"),
+        timeout=10.0,
+        follow_redirects=False,
     )
-    return detail
+    return BiliFeedResponse(result.status, result.payload, result.outcome)
 
 
-async def _complete_article_body(
+async def _complete_body(  # noqa: PLR0913 - carries identity and the second-hop gate
     client: AsyncClient,
     cookie: str,
     dynamic_id: str,
-    resolved_article_id: int,
-    detail: object,
-) -> object:
+    detail: BiliFeedResponse,
+    stats: BiliHttpStats | None,
+    allow_supplement: Callable[[str, str], bool] | None,
+) -> BiliFeedResponse:
+    article = article_id(detail.data)
+    if article is None and not opus_summary_is_truncated(detail.data):
+        return detail
+    url = ARTICLE_DETAIL_URL if article else OPUS_DETAIL_URL
+    referer = (
+        f"https://www.bilibili.com/read/cv{article}"
+        if article
+        else f"https://www.bilibili.com/opus/{dynamic_id}"
+    )
+    extract = article_body if article else opus_body
+    replace = replace_article_body if article else replace_opus_summary
+    completed = detail.data
+
+    def complete(payload: object) -> bool:
+        nonlocal completed
+        body = extract(payload)
+        if not body:
+            return False
+        completed = replace(detail.data, body)
+        return (
+            completed is not detail.data
+            and not opus_summary_is_truncated(completed)
+            and _valid_detail(completed, dynamic_id, expandable=False)
+        )
+
     try:
-        response = await client.get(
-            ARTICLE_DETAIL_URL,
-            params={"id": resolved_article_id},
-            headers=_dynamic_headers(
-                cookie,
-                referer=f"https://www.bilibili.com/read/cv{resolved_article_id}",
-            ),
+        result = await request_json(
+            client,
+            url,
+            BiliRequestKind.DETAIL,
+            stats,
+            complete,
+            allowed=(lambda: allow_supplement(cookie, dynamic_id))
+            if allow_supplement is not None
+            else None,
+            params={"id": article or dynamic_id},
+            headers=_dynamic_headers(cookie, referer=referer),
             timeout=10.0,
             follow_redirects=True,
         )
-        payload = response.json()
-    except Exception:
-        logger.exception(
-            "Bilibili article completion request failed: dynamic=%s article=%s",
+    except (HTTPError, TimeoutError, OSError) as exc:
+        logger.warning(
+            "Bilibili completion failed: id=%s error=%s", dynamic_id, type(exc).__name__
+        )
+        return BiliFeedResponse(
+            detail.status_code, detail.data, BiliRequestOutcome.NETWORK_ERROR
+        )
+    if result.outcome is not BiliRequestOutcome.SUCCESS:
+        code = result.payload.get("code") if isinstance(result.payload, dict) else None
+        logger.warning(
+            "Bilibili %s completion unavailable: id=%s http=%s code=%s outcome=%s",
+            "article" if article else "opus",
             dynamic_id,
-            resolved_article_id,
+            result.status,
+            code if type(code) is int else None,
+            result.outcome.value,
         )
-        return detail
-    body = article_body(payload)
-    if response.status_code == HTTP_OK and _api_code(payload) == 0 and body:
-        return replace_article_body(detail, body)
-    logger.warning(
-        "Bilibili article completion unavailable: dynamic=%s article=%s "
-        "http=%s code=%s",
-        dynamic_id,
-        resolved_article_id,
-        response.status_code,
-        _api_code(payload),
+    return BiliFeedResponse(
+        detail.status_code, completed, result.outcome, result.retry_after_seconds
     )
-    return detail
 
 
-def _api_code(payload: object) -> object:
-    return payload.get("code") if isinstance(payload, Mapping) else None
+def _valid_detail(payload: Any, key: str, *, expandable: bool) -> bool:
+    item = payload["data"].get("item")
+    if not isinstance(item, dict) or item_id(item) != key or item_author_mid(item) <= 0:
+        return False
+    if expandable and (article_id(payload) or opus_summary_is_truncated(payload)):
+        return True
+    return complete_revision(item) or opus_body_without_media(item) is not None
 
 
 async def fetch_bili_dynamic_detail(
     client: AsyncClient,
     cookie: str,
     dynamic_id: str,
+    *,
+    stats: BiliHttpStats | None = None,
+    allow_supplement: Callable[[str, str], bool] | None = None,
 ) -> BiliFeedResponse:
-    response = await client.get(
+    def valid(payload: Any) -> bool:
+        return _valid_detail(payload, dynamic_id, expandable=True)
+
+    result = await request_json(
+        client,
         DYNAMIC_DETAIL_URL,
+        BiliRequestKind.DETAIL,
+        stats,
+        valid,
+        allowed=(lambda: allow_supplement(cookie, dynamic_id))
+        if allow_supplement is not None
+        else None,
         params={"id": dynamic_id, "features": OPUS_STYLE_FEATURE},
         headers=_dynamic_headers(
-            cookie,
-            referer=f"https://t.bilibili.com/{dynamic_id}",
+            cookie, referer=f"https://t.bilibili.com/{dynamic_id}"
         ),
         timeout=10.0,
         follow_redirects=True,
     )
-    data: Any = response.json()
-    if response.status_code != HTTP_OK or _api_code(data) != 0:
-        return BiliFeedResponse(response.status_code, data)
-    if (resolved_article_id := article_id(data)) is not None:
-        data = await _complete_article_body(
-            client, cookie, dynamic_id, resolved_article_id, data
-        )
-    elif opus_summary_is_truncated(data):
-        data = await _complete_opus_body(client, cookie, dynamic_id, data)
-    return BiliFeedResponse(response.status_code, data)
+    detail = BiliFeedResponse(
+        result.status, result.payload, result.outcome, result.retry_after_seconds
+    )
+    if result.outcome is not BiliRequestOutcome.SUCCESS:
+        return detail
+    return await _complete_body(
+        client, cookie, dynamic_id, detail, stats, allow_supplement
+    )
 
 
 async def fetch_bili_space_feed(
@@ -153,9 +215,15 @@ async def fetch_bili_space_feed(
     cookie: str,
     uid: int,
     offset: str = "",
+    *,
+    stats: BiliHttpStats | None = None,
 ) -> BiliFeedResponse:
-    response = await client.get(
+    response = await request_json(
+        client,
         SPACE_FEED_URL,
+        BiliRequestKind.FEED,
+        stats,
+        _feed_valid,
         params={
             "host_mid": int(uid),
             "offset": offset,
@@ -168,8 +236,7 @@ async def fetch_bili_space_feed(
         timeout=10.0,
         follow_redirects=True,
     )
-    data: Any = response.json()
-    return BiliFeedResponse(response.status_code, data)
+    return BiliFeedResponse(response.status, response.payload)
 
 
 def _dynamic_headers(cookie: str, *, referer: str) -> dict[str, str]:
