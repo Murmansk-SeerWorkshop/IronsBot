@@ -30,6 +30,11 @@ ghcr.io/murmansk-seerworkshop/ironsbot:sha-xxxxxxx
 机器人覆盖镜像。公开主镜像在启动前从其中读取受控扩展，并复用主机器人已经登录的无头
 米米号。它不启动第二个容器、第二个 API 或第二个无头登录。
 
+构建时按 Docker Hub、GHCR 的顺序查找指定提交的 SHA 标签，再按相同顺序尝试
+`latest`。所有候选均按拉取摘要重新获取，并核对仓库、完整摘要和完整提交号。
+公共镜像体积对比使用最近成功发布的 main 版本；私有扩展使用配对版本。
+无法验证时停止构建。公共镜像双仓发布，私有成品仅发布到私有 Docker Hub。
+
 私有镜像需要 Docker Hub 拉取凭据。把 `DOCKER_REGISTRY_USERNAME` 和
 `DOCKER_REGISTRY_TOKEN` 设为容器环境变量，并在 TOML 启用
 `[operations.private_extensions]`。Unraid 的 Repository 和
