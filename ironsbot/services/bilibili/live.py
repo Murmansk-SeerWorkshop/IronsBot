@@ -191,9 +191,12 @@ class BiliLiveMonitor:
             self._bootstrap()
             now = self.clock()
             selected = []
-            sockets = socket_uids(self) if self.socket_rooms else set()
+            sockets = socket_uids(self)
+            trial = self.service.config.live_socket.trial_uid
             for uid in self.service.targets.monitored_uids():
-                if not self.service.targets.live_targets(uid):
+                if not self.service.targets.live_targets(uid) and not (
+                    uid == trial and uid in sockets
+                ):
                     continue
                 account = self.store.account(uid)
                 scheduled = any(
@@ -216,6 +219,7 @@ class BiliLiveMonitor:
                     active = scheduled or account.status == 1
                     due = (
                         first
+                        or (uid == trial and uid in sockets and not account.room_id)
                         or (active and age >= LIVE_CHECK_SECONDS)
                         or (regular and age >= 1)
                     )
@@ -383,7 +387,7 @@ class BiliLiveMonitor:
         account.schedules = [
             s for s in account.schedules if s.starts_at >= now - 30 * 86400
         ]
-        self.store.save(account, tuple(notices))
+        self.store.save(account, tuple(n for n in notices if n.targets))
         self._observed.add(account.uid)
 
     def _started(
