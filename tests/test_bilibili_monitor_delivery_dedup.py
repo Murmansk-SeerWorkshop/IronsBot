@@ -1,5 +1,5 @@
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -54,12 +54,13 @@ def test_only_new_official_feed_item_ends_burst_after_other_account_discovery(
 
     async def scenario() -> None:
         observations: list[frozenset[int]] = []
-        for second in (1, 2, 5, 10, 10):
+        for second in (1, 5, 20, 60, 60):
             result = await run_monitor_check(
                 service,
                 on_auth_invalid=ignore,
                 send_push=ignore,
-                now=datetime(2026, 1, 1, 2, 0, second, tzinfo=timezone.utc),
+                now=datetime(2026, 1, 1, 2, tzinfo=timezone.utc)
+                + timedelta(seconds=second),
             )
             observations.append(result.discovered_uids)
         assert observations == [

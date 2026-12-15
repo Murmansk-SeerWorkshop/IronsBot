@@ -1,8 +1,8 @@
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from ironsbot.core.bilibili import BiliBoostWindow, BiliPollingConfig
-from ironsbot.core.time import clock_window_contains, second_of_day
+from ironsbot.core.bilibili import BiliBoostWindow, BiliEditsConfig, BiliPollingConfig
+from ironsbot.core.time import TZ_CN, clock_window_contains, second_of_day
 
 POLLING_WINDOW_TIME_ERROR = "bilibili.polling.windows time must use HH:MM"
 _SECONDS_PER_DAY = 24 * 60 * 60
@@ -12,6 +12,8 @@ _SECONDS_PER_DAY = 24 * 60 * 60
 class AutoCheckState:
     last_checked_at: datetime | None = None
     completed_boost_slots: dict[str, datetime] = field(default_factory=dict)
+    last_tick_at: datetime | None = None
+    pending_regular_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +54,22 @@ def current_interval_minutes(
         if window_contains(now, start=window.start, end=window.end):
             return window.minutes
     return polling.default_minutes
+
+
+def edit_review_hours(
+    polling: BiliPollingConfig, edits: BiliEditsConfig
+) -> tuple[int, ...]:
+    """Beijing wall-clock hours in the configured half-open review windows."""
+    windows = polling.windows if edits.windows is None else edits.windows
+    midnight = datetime.now(TZ_CN).replace(hour=0, minute=0, second=0, microsecond=0)
+    return tuple(
+        hour
+        for hour in range(24)
+        if any(
+            window_contains(midnight.replace(hour=hour), start=w.start, end=w.end)
+            for w in windows
+        )
+    )
 
 
 def auto_check_due(
@@ -112,24 +130,15 @@ def boost_slots_at(
             error_message="bilibili.polling.boost_windows time must use HH:MM:SS",
         )
         duration = (end_second - start_second) % _SECONDS_PER_DAY
-        if duration == 0:
-            continue
-        anchor = now.replace(
-            hour=start_second // 3600,
-            minute=(start_second % 3600) // 60,
-            second=start_second % 60,
-            microsecond=0,
-        )
-        if start_second > end_second and current_second < end_second:
-            anchor -= timedelta(days=1)
-        elapsed = int((now - anchor).total_seconds())
-        if not 0 <= elapsed < duration:
+        elapsed = (current_second - start_second) % _SECONDS_PER_DAY
+        if elapsed >= duration:
             continue
         interval_seconds = window.interval_minutes * 60
-        offset = elapsed % interval_seconds
-        if offset not in window.offset_seconds:
-            continue
-        slots.append(BoostSlot(index, anchor + timedelta(seconds=elapsed - offset)))
+        # +60 can coincide with +0 of the next slot in a one-minute window.
+        for offset in window.offset_seconds:
+            if elapsed >= offset and (elapsed - offset) % interval_seconds == 0:
+                starts_at = now.replace(microsecond=0) - timedelta(seconds=offset)
+                slots.append(BoostSlot(index, starts_at))
     return tuple(slots)
 
 

@@ -3,16 +3,20 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from ironsbot.core.time import TZ_CN
 from ironsbot.services.bilibili.monitor import run_monitor_check
-from ironsbot.services.bilibili.schedule import boost_schedule_entries
+from ironsbot.services.bilibili.schedule import (
+    boost_schedule_entries,
+    edit_review_hours,
+)
 from ironsbot.services.operations.scheduler import JobRegistry
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Coroutine
+    from typing import Any
 
     from ironsbot.services.bilibili.monitor import (
         AuthInvalidHandler,
@@ -36,14 +40,21 @@ class BilibiliMonitorService:
     _send_push: DynamicPushSender
     check_second: int | None = None
     delivery_recovery: Callable[[str], Awaitable[None]] | None = None
+    run_live_sockets: Callable[[], Coroutine[Any, Any, None]] | None = None
+    _socket_tasks: set[asyncio.Task[None]] = field(
+        default_factory=set, init=False, compare=False, repr=False
+    )
 
     async def notify_auth_invalid(self, reason: str) -> None:
         await self._on_auth_invalid(reason)
 
-    async def manual_refresh(self) -> str:
-        """Force one check and classify its observable result for any adapter."""
+    async def manual_refresh(self, *, authorized: bool = False) -> str:
+        """Only a permission-checked command may request the manual detail policy."""
 
-        result = await self.check(is_startup_check=True, force=True)
+        if authorized:
+            result = await self.check(force=True, manual_refresh=True)
+        else:
+            result = await self.check(is_startup_check=True, force=True)
         if not result.executed:
             return BILIBILI_REFRESH_BUSY
         if not result.valid_response:
@@ -55,6 +66,7 @@ class BilibiliMonitorService:
         *,
         is_startup_check: bool = False,
         force: bool = False,
+        manual_refresh: bool = False,
     ) -> MonitorCheckResult:
         result = await run_monitor_check(
             self.service,
@@ -62,6 +74,8 @@ class BilibiliMonitorService:
             send_push=self._send_push,
             is_startup_check=is_startup_check,
             force=force,
+            manual_refresh=manual_refresh,
+            check_second=self.check_second,
         )
         if self.service.live is not None:
             try:
@@ -72,6 +86,10 @@ class BilibiliMonitorService:
             except Exception:
                 logger.exception("Bilibili live monitoring interrupted")
         return result
+
+    async def review_edits(self) -> None:
+        if self.service.edits is not None:
+            await self.service.edits.tick(set(), review=True)
 
     async def register_job(self, scheduler: Scheduler) -> None:
         jobs = JobRegistry(scheduler, prefix=BILIBILI_MONITOR_JOB_PREFIX)
@@ -100,6 +118,24 @@ class BilibiliMonitorService:
                 timezone=TZ_CN,
                 job_id=entry.job_suffix,
             )
+        config = self.service.config
+        hours = edit_review_hours(config.polling, config.edits)
+        if self.service.edits is not None and config.edits.uids and hours:
+            jobs.add(
+                self.review_edits,
+                "cron",
+                hour=",".join(map(str, hours)),
+                minute=0,
+                second=0,
+                timezone=TZ_CN,
+                job_id="edit_review",
+            )
+        if self.run_live_sockets is not None and not self._socket_tasks:
+            task = self.service.spawn(
+                self.run_live_sockets(), name="bilibili.live.sockets"
+            )
+            self._socket_tasks.add(task)
+            task.add_done_callback(self._socket_tasks.discard)
 
     async def check_on_connect(self, bot_id: str) -> None:
         logger.info("Bilibili monitor saw bot connected: %s", bot_id)
