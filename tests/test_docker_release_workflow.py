@@ -287,22 +287,30 @@ def _run_candidate_growth_gate(
         if step["name"] == "Compare runtime candidate image growth"
     )
     script = tmp_path / "candidate-growth.sh"
+    (tmp_path / "scripts").mkdir()
+    resolver = Path("scripts/resolve_public_image.sh")
+    (tmp_path / resolver).write_bytes((ROOT / resolver).read_bytes())
     script.write_text(
-        r"""docker() {
+        r"""gh() { printf '%040d\n' 1; }
+docker() {
     case "$*" in
         image\ inspect\ ironsbot-ci:*--format*Size*)
             printf '%s\n' "$GROWTH_TEST_CANDIDATE_BYTES" ;;
-        image\ inspect\ "$baseline_image"*RepoDigests*)
-            printf '%s@sha256:%064d\n' "$baseline_image" 0 ;;
-        image\ inspect\ "$baseline_image"*Size*)
+        image\ inspect\ *RepoDigests*)
+            printf '%s\n' "$3" ;;
+        image\ inspect\ *revision*)
+            printf '%040d\n' 1 ;;
+        image\ inspect\ *Size*)
             printf '%s\n' "$GROWTH_TEST_BASELINE_BYTES" ;;
-        pull\ "$baseline_image")
-            [ "$GROWTH_TEST_BASELINE_AVAILABLE" = "true" ] ;;
+        pull\ *)
+            [ "$GROWTH_TEST_BASELINE_AVAILABLE" = "true" ] || return 1
+            printf 'Digest: sha256:%064d\n' 0 ;;
         *)
             printf 'unexpected docker call: %s\n' "$*" >&2
             return 2 ;;
     esac
 }
+export -f docker
 """
         + step["run"],
         encoding="utf-8",
@@ -314,7 +322,7 @@ def _run_candidate_growth_gate(
             **os.environ,
             "RUNNER_TEMP": ".",
             "GITHUB_SHA": "a" * 40,
-            "BASELINE_IMAGE": str(step["env"]["BASELINE_IMAGE"]),
+            "PUBLIC_REPOSITORY": "example/bot",
             "MAX_IMAGE_GROWTH_KIB": str(step["env"]["MAX_IMAGE_GROWTH_KIB"]),
             "GROWTH_TEST_CANDIDATE_BYTES": str(candidate_bytes),
             "GROWTH_TEST_BASELINE_BYTES": str(baseline_bytes),
@@ -487,17 +495,9 @@ def test_candidate_growth_gate_precedes_publish_and_keeps_evidence() -> None:
     assert steps.index(dockerhub_login) < steps.index(growth) < steps.index(upload)
     assert steps.index(upload) < steps.index(publish)
     assert growth["env"]["MAX_IMAGE_GROWTH_KIB"] == "20480"
-    assert growth["env"]["BASELINE_IMAGE"] == (
-        "ghcr.io/${{ github.repository }}:latest"
-    )
-    assert growth["env"]["FALLBACK_BASELINE_IMAGE"] == (
-        "docker.io/murmansk5000/ironsbot@sha256:"
-        "6c90b3c486374c6825c2384bdadfb4044170347498bb54db57284d044410fcb9"
-    )
-    assert 'baseline_image="${BASELINE_IMAGE,,}"' in growth["run"]
-    assert 'fallback_baseline_image="${FALLBACK_BASELINE_IMAGE,,}"' in growth["run"]
-    assert 'docker pull "$baseline_image"' in growth["run"]
-    assert 'echo "fallback_baseline=$baseline_image"' in growth["run"]
+    assert "branch=main&status=success" in growth["run"]
+    assert 'bash scripts/resolve_public_image.sh "$revision"' in growth["run"]
+    assert 'docker image inspect "$baseline_digest"' in growth["run"]
     assert 'docker image inspect "$candidate"' in growth["run"]
     assert upload["if"] == "${{ always() }}"
     assert upload["with"]["if-no-files-found"] == "warn"
@@ -541,6 +541,60 @@ def test_candidate_image_growth_shell(
     )
     assert f"growth_bytes={growth_kib * 1024}" in evidence
     assert "baseline_digest=" in evidence
+
+
+@pytest.mark.parametrize("winner", [0, 1, 2, 3, None, "digest", "revision", "short"])
+def test_public_image_resolution(tmp_path: Path, winner: int | str | None) -> None:
+    hub = "murmansk5000/ironsbot"
+    ghcr = "ghcr.io/murmansk-seerworkshop/ironsbot"
+    refs = [
+        f"{repo}:{tag}" for tag in ("sha-aaaaaaa", "latest") for repo in (hub, ghcr)
+    ]
+    script = tmp_path / "resolver.sh"
+    script.write_text(
+        r"""docker() {
+    case "$*" in
+        pull\ *@sha256:*) return 0 ;;
+        pull\ *)
+            echo "$2" >> attempts
+            [[ "$2" == "$WINNER" || "$WINNER" == invalid ]] || return 1
+            printf 'Digest: sha256:%064d\n' 1 ;;
+        *RepoDigests*) echo "$3$SUFFIX" ;;
+        *revision*) echo "$ACTUAL" ;;
+        *) return 2 ;;
+    esac
+}
+"""
+        + (ROOT / "scripts/resolve_public_image.sh").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    ok = isinstance(winner, int)
+    result = subprocess.run(
+        [_bash(), script.name, "a" * 40],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+        env={
+            **os.environ,
+            "PUBLIC_REPOSITORY": "Murmansk-SeerWorkshop/IronsBot",
+            "WINNER": refs[winner]
+            if isinstance(winner, int)
+            else "invalid"
+            if winner
+            else "",
+            "SUFFIX": "f" if winner == "digest" else "",
+            "ACTUAL": "b" * 40
+            if winner == "revision"
+            else "a" * (7 if winner == "short" else 40),
+        },
+        timeout=20,
+    )
+    assert (result.returncode == 0) == ok
+    expected = refs[: winner + 1] if isinstance(winner, int) else refs
+    assert (tmp_path / "attempts").read_text().splitlines() == expected
+    pinned = expected[-1].split(":")[0] + "@sha256:" + "1".zfill(64)
+    assert result.stdout.strip() == (pinned if ok else "")
 
 
 def test_candidate_image_growth_requires_readable_baseline(tmp_path: Path) -> None:

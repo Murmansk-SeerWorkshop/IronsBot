@@ -22,6 +22,7 @@ jobs:
     docker:
         runs-on: ubuntu-latest
         permissions:
+            actions: read
             contents: read
             packages: write
             id-token: write
@@ -260,30 +261,24 @@ jobs:
             - name: Compare runtime candidate image growth
               shell: bash
               env:
-                  BASELINE_IMAGE: ghcr.io/${{ github.repository }}:latest
-                  FALLBACK_BASELINE_IMAGE: docker.io/murmansk5000/ironsbot@sha256:6c90b3c486374c6825c2384bdadfb4044170347498bb54db57284d044410fcb9
+                  GH_TOKEN: ${{ github.token }}
+                  PUBLIC_REPOSITORY: ${{ github.repository }}
                   MAX_IMAGE_GROWTH_KIB: "20480"
               run: |
-                  : "${BASELINE_IMAGE:?missing baseline image}"
+                  set -euo pipefail
                   : "${MAX_IMAGE_GROWTH_KIB:?missing image growth budget}"
-                  baseline_image="${BASELINE_IMAGE,,}"
-                  fallback_baseline_image="${FALLBACK_BASELINE_IMAGE,,}"
                   candidate="ironsbot-ci:${GITHUB_SHA}"
                   evidence="$RUNNER_TEMP/ironsbot-candidate-image-growth.txt"
                   candidate_bytes="$(docker image inspect "$candidate" --format '{{.Size}}')"
                   {
                     echo "candidate=$candidate"
                     echo "candidate_bytes=$candidate_bytes"
-                    echo "baseline=$baseline_image"
                     echo "max_growth_kib=$MAX_IMAGE_GROWTH_KIB"
                   } > "$evidence"
-                  if ! docker pull "$baseline_image"; then
-                    baseline_image="$fallback_baseline_image"
-                    docker pull "$baseline_image"
-                    echo "fallback_baseline=$baseline_image" >> "$evidence"
-                  fi
-                  baseline_digest="$(docker image inspect "$baseline_image" --format '{{index .RepoDigests 0}}')"
-                  baseline_bytes="$(docker image inspect "$baseline_image" --format '{{.Size}}')"
+                  revision=$(gh api "repos/$PUBLIC_REPOSITORY/actions/workflows/docker-release.yml/runs?branch=main&status=success&per_page=1" --jq '.workflow_runs[0].head_sha')
+                  echo "baseline_revision=$revision" >> "$evidence"
+                  baseline_digest=$(bash scripts/resolve_public_image.sh "$revision")
+                  baseline_bytes="$(docker image inspect "$baseline_digest" --format '{{.Size}}')"
                   growth_bytes="$((candidate_bytes - baseline_bytes))"
                   growth_kib="$((growth_bytes / 1024))"
                   {
