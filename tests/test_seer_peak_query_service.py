@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
+from unittest.mock import AsyncMock, call
 
 import pytest
 from sqlalchemy import event as sql_event
@@ -38,6 +39,7 @@ from ironsbot.services.seer.peak import (
     PeakRenderSession,
     active_peak_pool_limits,
 )
+from ironsbot.services.seer.peak_modes import PeakType
 from ironsbot.services.seer.rank_peak import datetime_to_sub_key
 from ironsbot.services.seer.render_coordinator import RenderCoordinator
 from ironsbot.services.seer.render_paths import PEAK_POOL_VOTE_TEMPLATE_PATH
@@ -405,13 +407,14 @@ def _repository(data: object) -> PublishedPeakRepository:
     return PublishedPeakRepository(cast("SeerDataReader", data))
 
 
-def _service(
+def _service(  # noqa: PLR0913
     data: FakeData,
     headless: FakeHeadless,
     rendered: dict[str, Any],
     *,
     global_data: FakeData | None = None,
     new_content: FakeNewContent | None = None,
+    master: peak.MasterVoteRound | None = None,
 ) -> PeakQueryService:
     async def render_pool(pools: Any, title: str) -> bytes:
         assert data.render_open
@@ -442,7 +445,51 @@ def _service(
             render_pet,
             new_content or FakeNewContent(),
         ),
+        master_vote_round=(lambda _: master) if master else None,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case", ["missing", "closed", "empty", "valid", "foreign", "duplicate"]
+)
+async def test_master_vote_round(monkeypatch: MonkeyPatch, case: str) -> None:
+    start = datetime.fromtimestamp(1793937600, time.TZ_CN)
+    end = datetime.fromtimestamp(1794369600, time.TZ_CN)
+    now = end if case == "closed" else start
+    monkeypatch.setattr(time, "now", lambda *, tz: now.astimezone(tz))
+    pet = PeakPetSnapshot(3056, "测试", 3056, 1)
+    current = peak.MasterVoteRound(
+        20261106,
+        start,
+        end,
+        (pet, pet) if case == "duplicate" else (pet,),
+        (PeakPetSnapshot(4797, "测试二", 4797, 2),),
+    )
+    row = SimpleNamespace(id=1 if case == "foreign" else 3056, nick="", score=321)
+    query = AsyncMock(side_effect=[[] if case == "empty" else [row], []])
+    rendered: dict[str, Any] = {}
+    service = _service(
+        FakeData(),
+        FakeHeadless(SimpleNamespace(get_cost_mode_vote=query)),
+        rendered,
+        master=None if case == "missing" else current,
+    )
+    result = await service.vote(AsyncMock(), mode=PeakType.MASTER)
+    if case in {"missing", "closed", "duplicate"}:
+        query.assert_not_awaited()
+    if case not in {"valid", "empty"}:
+        assert result.message and not rendered
+        assert result.failed is (case != "closed")
+        return
+    assert query.await_args_list == [call(1, 20261106, 1), call(2, 20261106, 1)]
+    assert result.image == b"vote"
+    up, down = rendered["vote"]
+    assert (up.title, down.title) == ("上调", "下调")
+    assert up.mode == down.mode == PeakType.MASTER
+    assert up.round_id == down.round_id == current.subkey
+    assert not down.items
+    assert [item.score for item in up.items] == ([] if case == "empty" else [321])
 
 
 @pytest.mark.asyncio
@@ -597,7 +644,7 @@ async def test_peak_pet_rank_snapshots_pets_before_rendering(
 
     data.query_results = [data.query_result, {7: PeakPetSnapshot(7, "雷伊", 1007, 4)}]
     service = _service(data, FakeHeadless(FakeGame()), rendered)
-    result = await service.pet_rank("竞技精灵总榜", report)
+    result = await service.pet_rank(PeakType.STANDARD, report, monthly=False)
 
     assert result.image == b"pet"
     assert rendered["pet"].observed_at == "2026-09-12 14:00:00"
@@ -806,7 +853,7 @@ async def test_peak_render_failure_and_recovery(
                 PeakPeriodTimes(pool.start_time, pool.end_time),
                 {7: PeakPetSnapshot(7, "pet", 70, 1)},
             ]
-            return await service.pet_rank("竞技精灵总榜", report)
+            return await service.pet_rank(PeakType.STANDARD, report, monthly=False)
         return await service.pool(expert=False, progress=report)
 
     if failure in {RuntimeError, asyncio.CancelledError}:
@@ -880,7 +927,7 @@ async def test_peak_rendering_uses_bound_reader_until_completion(
     if mode == "vote":
         request = service.vote(report)
     elif mode == "pet":
-        request = service.pet_rank("竞技精灵总榜", report)
+        request = service.pet_rank(PeakType.STANDARD, report, monthly=False)
     else:
         request = service.pool(expert=mode == "expert", progress=report)
     if failure is not None:
@@ -903,7 +950,7 @@ async def test_peak_query_reports_disconnected_headless_client() -> None:
         {},
     )
 
-    result = await service.item_rank("竞技套装榜", kind="套装")
+    result = await service.item_rank(PeakType.STANDARD, kind="套装")
 
     assert result.message == ("❌ 无头客户端连接已断开，正在尝试重连，请稍后再试")
 
@@ -933,7 +980,7 @@ async def test_peak_item_rank_formats_game_results(
         data,
         FakeHeadless(FakeGame()),
         {},
-    ).item_rank("竞技套装榜", kind="套装")
+    ).item_rank(PeakType.STANDARD, kind="套装")
 
     assert result.text == (
         "竞技套装榜（截至2026-07-19 12:00:00）\n"

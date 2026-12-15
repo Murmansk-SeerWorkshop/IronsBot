@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
+from ironsbot.services.seer.peak_modes import PeakType
 from ironsbot.services.seer.render_paths import (
     PEAK_POOL_VOTE_TEMPLATE_PATH,
     SHARED_TEMPLATE_PATH,
@@ -51,12 +52,29 @@ class PeakVotePoolDocument:
 class PeakPoolVoteRenderDocument:
     pools: tuple[PeakVotePoolDocument, ...]
     generated_at: str
+    vote_title: str
+    is_master: bool
 
     @property
     def templates(self) -> Mapping[str, object]:
         return MappingProxyType(
-            {"pools": self.pools, "generated_at": self.generated_at},
+            {
+                "pools": self.pools,
+                "generated_at": self.generated_at,
+                "vote_title": self.vote_title,
+                "is_master": self.is_master,
+            },
         )
+
+
+def peak_vote_title(pools: Sequence[PeakVotePoolInput]) -> str:
+    if not pools or any(pool.mode is not pools[0].mode for pool in pools):
+        msg = "票选结果必须来自同一模式"
+        raise ValueError(msg)
+    return {
+        PeakType.STANDARD: "竞技池票选",
+        PeakType.MASTER: "大师模式票选",
+    }[pools[0].mode]
 
 
 def present_peak_pool_vote(
@@ -89,6 +107,8 @@ def present_peak_pool_vote(
     return PeakPoolVoteRenderDocument(
         pools=tuple(documents),
         generated_at=generated_at,
+        vote_title=peak_vote_title(pools),
+        is_master=pools[0].mode is PeakType.MASTER,
     )
 
 

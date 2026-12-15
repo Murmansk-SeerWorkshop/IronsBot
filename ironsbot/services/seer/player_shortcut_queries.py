@@ -20,6 +20,7 @@ from ironsbot.services.seer.errors import (
 from ironsbot.services.seer.local_rank_metrics import collect_metrics
 from ironsbot.services.seer.local_rank_models import LocalRankSummary
 from ironsbot.services.seer.peak_modes import PEAK_MODE_NAMES, PEAK_MODES
+from ironsbot.services.seer.peak_requests import parse_peak_request
 from ironsbot.services.seer.player_collection_formatting import (
     format_autocard_rank_info,
     format_collection_info,
@@ -148,13 +149,13 @@ async def fetch_player_shortcut_reply(
             observations=dependencies.observations,
             observation_ttl=dependencies.observation_ttl,
         )
-    if command.kind == "peak":
+    if peak_request := parse_peak_request(command):
         return await _fetch_peak_message(
             dependencies.rank,
             dependencies.local_rank,
             game,
             player_id=player_id,
-            base_snapshot=command.base_snapshot,
+            base_snapshot=peak_request.command.base_snapshot,
             timeout_seconds=dependencies.timeout_seconds,
             rank_timeout_seconds=dependencies.rank_timeout_seconds,
             deadline=deadline,

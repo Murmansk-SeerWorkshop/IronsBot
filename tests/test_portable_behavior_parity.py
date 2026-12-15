@@ -347,7 +347,8 @@ async def test_slow_peak_data_failure_uses_the_shared_error_message() -> None:
         ("专家池", "pool", "pvpban", "peak_pool"),
         ("专家池变化", "pool", "pvpban", "peak_pool"),
         ("大师池", "master_pool", "pvpcostmode", "peak_pool"),
-        ("巅峰投票", "vote", "pvpvote", "peak_vote"),
+        ("竞技投票", "vote", "pvpvote?voteTab=pvp", "peak_vote"),
+        ("大师票选", "vote", "pvpvote?voteTab=costMode", "peak_vote"),
         ("专家精灵总榜", "pet_rank", "pvprank/expert/monster", "peak_pet_rank"),
         ("竞技套装榜", "item_rank", "pvprank/sports/suit", "peak_suit_rank"),
         ("大师称号榜", "item_rank", "pvprank/master/title", "peak_title_rank"),
@@ -406,6 +407,12 @@ async def test_peak_companion_links(
         command, _context(platform)
     )
     assert isinstance(reply, PortableReply)
-    assert reply.message == OutboundMessage.from_text(
-        "查询失败", request_succeeded=False
-    )
+    failure = OutboundMessage.from_text("查询失败", request_succeeded=False)
+    if method == "vote":
+        assert reply.message.parts == (
+            *failure.parts,
+            TextPart(f"\n\n相关查询：https://seerinfo.yuyuqaq.cn/peak/{suffix}"),
+        )
+        assert reply.message.request_succeeded is False
+    else:
+        assert reply.message == failure

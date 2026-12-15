@@ -42,15 +42,17 @@ from ironsbot.services.seer.data_query_commands import (
     SEASON_COUNTDOWN_COMMANDS,
     WEEKLY_PREVIEW_COMMANDS,
 )
-from ironsbot.services.seer.peak import (
+from ironsbot.services.seer.peak import PeakQueryResult
+from ironsbot.services.seer.peak_requests import (
     PEAK_EXPERT_POOL_COMMANDS,
     PEAK_MASTER_POOL_COMMANDS,
+    PEAK_MASTER_VOTE_COMMANDS,
     PEAK_PET_RANK_COMMANDS,
     PEAK_POOL_COMMANDS,
+    PEAK_STANDARD_VOTE_COMMANDS,
     PEAK_SUIT_RANK_COMMANDS,
     PEAK_TITLE_RANK_COMMANDS,
-    PEAK_VOTE_COMMANDS,
-    PeakQueryResult,
+    PEAK_VOTE_DIRECTORY_COMMANDS,
 )
 from ironsbot.services.seer.player_id_resolver import PlayerIdResolver
 from ironsbot.services.seer.rank_catalog import RANK_COMMAND_MAP
@@ -136,6 +138,12 @@ def catalog() -> CommandCatalog:
         ("巅峰专家池", "seer.peak.query"),
         ("大师池", "seer.peak.query"),
         ("竞技池票选", "seer.peak.query"),
+        ("投票", "seer.peak.query"),
+        ("巅峰投票", "seer.peak.query"),
+        ("竞技票选", "seer.peak.query"),
+        ("竞技投票", "seer.peak.query"),
+        ("大师票选", "seer.peak.query"),
+        ("大师投票", "seer.peak.query"),
         ("专家套装榜", "seer.peak.rank"),
         ("竞技称号榜", "seer.peak.rank"),
         ("狂野精灵总榜", "seer.peak.rank"),
@@ -176,7 +184,8 @@ def test_non_example_peak_and_stat_commands_are_owned(
         (PEAK_POOL_COMMANDS, "seer.peak.query", "pool"),
         (PEAK_EXPERT_POOL_COMMANDS, "seer.peak.query", "pool"),
         (PEAK_MASTER_POOL_COMMANDS, "seer.peak.query", "master_pool"),
-        (PEAK_VOTE_COMMANDS, "seer.peak.query", "vote"),
+        (PEAK_STANDARD_VOTE_COMMANDS, "seer.peak.query", "vote"),
+        (PEAK_MASTER_VOTE_COMMANDS, "seer.peak.query", "vote"),
         (PEAK_SUIT_RANK_COMMANDS, "seer.peak.rank", "item_rank"),
         (PEAK_TITLE_RANK_COMMANDS, "seer.peak.rank", "item_rank"),
         (PEAK_PET_RANK_COMMANDS, "seer.peak.rank", "pet_rank"),
@@ -239,6 +248,28 @@ async def test_every_peak_alias_runs_public_operation_once(
             assert await router.dispatch(_context(invalid, platform)) is None
             for name in ("pool", "master_pool", "vote", "item_rank", "pet_rank"):
                 getattr(service, name).assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform", list(Platform))
+@pytest.mark.parametrize("text", PEAK_VOTE_DIRECTORY_COMMANDS)
+async def test_vote_directory_without_game(
+    catalog: CommandCatalog, text: str, platform: Platform
+) -> None:
+    service = Mock(spec_set=[])
+    context = _context(text, platform)
+    router = _router(
+        catalog, {"seer.peak.query": build_peak_query_operation(service)}, context
+    )
+    reply = await router.dispatch(context)
+    assert reply is not None
+    message = str(reply.message)
+    for tab in ("pvp", "costMode"):
+        assert (
+            message.count(f"https://seerinfo.yuyuqaq.cn/peak/pvpvote?voteTab={tab}")
+            == 1
+        )
+    assert not service.mock_calls
 
 
 @pytest.mark.parametrize("alias", RANK_COMMAND_MAP)
