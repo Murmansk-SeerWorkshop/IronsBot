@@ -10,7 +10,7 @@ on:
         required: true
         type: string
     secrets:
-      archive_deploy_key:
+      archive_app_private_key:
         required: false
 
 jobs:
@@ -57,6 +57,19 @@ jobs:
           fetch-depth: 0
           path: source
 
+      - name: Mint archive-only installation token
+        id: archive_app
+        if: github.repository == 'Murmansk-SeerWorkshop/IronsBot'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.HISTORY_ARCHIVE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.archive_app_private_key }}
+          owner: Murmansk-SeerWorkshop
+          repositories: IronsBot-History-Archive
+          permission-contents: write
+          # Snapshots include .github/workflows; archive Actions remain disabled.
+          permission-workflows: write
+
       - name: Checkout cumulative archive
         uses: actions/checkout@v7
         with:
@@ -64,8 +77,7 @@ jobs:
           ref: main
           fetch-depth: 0
           path: history
-          ssh-key: ${{ secrets.archive_deploy_key }}
-          ssh-strict: true
+          token: ${{ github.repository == 'Murmansk-SeerWorkshop/ironsbot-private' && github.token || steps.archive_app.outputs.token }}
 
       - name: Set up archive Python
         uses: actions/setup-python@v7
