@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from typing import TYPE_CHECKING, TypeVar
 
@@ -26,6 +26,7 @@ from ironsbot.services.seer.ids import (
     is_valid_player_id,
 )
 from ironsbot.services.seer.peak_modes import PEAK_MODES
+from ironsbot.services.seer.peak_requests import parse_peak_request
 from ironsbot.services.seer.player_query_limits import (
     PlayerQueryQuotaExceededError,
 )
@@ -75,6 +76,7 @@ if TYPE_CHECKING:
     )
     from ironsbot.services.seer.external_references import SeerInfoReferences
     from ironsbot.services.seer.local_rank import LocalRankService
+    from ironsbot.services.seer.peak_modes import PeakType
     from ironsbot.services.seer.player_query_limits import PlayerQueryQuotaService
     from ironsbot.services.seer.player_request_protection import (
         PlayerRequestProtectionService,
@@ -95,6 +97,19 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
+_Command = TypeVar(
+    "_Command", bound="RankListCommand | RankScoreCommand | RankPlayerCommand"
+)
+
+
+def _resolve_global_command(command: _Command) -> tuple[_Command, PeakType | None]:
+    request = parse_peak_request(command)
+    if request is None:
+        return command, None
+    if request.mode is None:
+        raise ValueError("全服段位榜需要明确模式")
+    key = f"{PEAK_MODES[request.mode].name}段位"
+    return replace(command, rank_key=key), request.mode
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,14 +152,12 @@ class RankQueryService:
         self._requests = requests
         self._external_references = external_references
 
-    def _with_peak_reference(self, message: str, rank_key: str) -> str:
-        if self._external_references is not None:
-            for mode, facts in PEAK_MODES.items():
-                if rank_key == f"{facts.name}段位":
-                    return self._external_references.append(
-                        message,
-                        peak_rank_reference(peak_type=mode.value, category="player"),
-                    )
+    def _with_peak_reference(self, message: str, mode: PeakType | None) -> str:
+        if self._external_references is not None and mode is not None:
+            return self._external_references.append(
+                message,
+                peak_rank_reference(peak_type=mode.value, category="player"),
+            )
         return message
 
     def default_limit(self, conversation: ConversationRef | None) -> int:
@@ -182,10 +195,12 @@ class RankQueryService:
             )
             if command.kind == "local":
                 return self._local_message(command)
+            command, mode = _resolve_global_command(command)
             return await self._run_headless_request(
                 lambda: self._global_message(
                     self._headless.get_game(),
                     command,
+                    mode=mode,
                     conversation=conversation,
                 ),
                 actor=actor,
@@ -270,10 +285,12 @@ class RankQueryService:
         actor: ActorRef | None = None,
     ) -> RankListPreparedReply:
         try:
+            command, mode = _resolve_global_command(command)
             return await self._run_headless_request(
                 lambda: self._score_message(
                     self._headless.get_game(),
                     command,
+                    mode=mode,
                     display_limit=self.default_limit(conversation),
                     conversation=conversation,
                 ),
@@ -311,6 +328,7 @@ class RankQueryService:
     ) -> RankPlayerPreparedReply:
         """Prepare a player-rank reply without committing delivery quota."""
 
+        command, mode = _resolve_global_command(command)
         spec = GLOBAL_RANKS[command.rank_key]
         if not is_valid_player_id(command.player_id):
             return RankPlayerPreparedReply(
@@ -326,7 +344,7 @@ class RankQueryService:
                 return RankPlayerPreparedReply(
                     self._with_peak_reference(
                         f"{cached.message}\n\n⚠️ 今日查询额度已用完，以上为缓存数据。",
-                        command.rank_key,
+                        mode,
                     )
                 )
             return RankPlayerPreparedReply(quota_message, request_succeeded=False)
@@ -374,7 +392,7 @@ class RankQueryService:
             )
         if quota_message:
             return RankPlayerPreparedReply(
-                self._with_peak_reference(result.message, command.rank_key)
+                self._with_peak_reference(result.message, mode)
                 if result.lookup.cost.lightweight_confirmed
                 else quota_message
             )
@@ -383,7 +401,7 @@ class RankQueryService:
             and not result.lookup.cost.lightweight_confirmed
         )
         return RankPlayerPreparedReply(
-            self._with_peak_reference(result.message, command.rank_key)
+            self._with_peak_reference(result.message, mode)
             if result.lookup.failure is None
             else result.message,
             on_delivered=(
@@ -439,6 +457,7 @@ class RankQueryService:
         game: HeadlessGame,
         command: RankListCommand,
         *,
+        mode: PeakType | None = None,
         conversation: ConversationRef | None,
     ) -> RankListPreparedReply:
         spec = self._rank.get_spec(command.rank_key)
@@ -483,9 +502,7 @@ class RankQueryService:
             else ""
         )
         return RankListPreparedReply(
-            self._with_peak_reference(message, command.rank_key)
-            if result.items
-            else message,
+            self._with_peak_reference(message, mode) if result.items else message,
             tuple(
                 RankListSelection(
                     rank=result.ranks[offset]
@@ -504,6 +521,7 @@ class RankQueryService:
         game: HeadlessGame,
         command: RankScoreCommand,
         *,
+        mode: PeakType | None = None,
         display_limit: int,
         conversation: ConversationRef | None,
     ) -> RankListPreparedReply:
@@ -551,7 +569,7 @@ class RankQueryService:
                     timestamp=timestamp_text(result.fetched_at),
                     display_limit=display_limit,
                 ),
-                command.rank_key,
+                mode,
             ),
             tuple(
                 RankListSelection(
@@ -588,12 +606,13 @@ class RankQueryService:
 
     def _local_message(self, command: RankListCommand) -> RankListPreparedReply:
         spec = LOCAL_RANKS[command.rank_key]
+        peak = parse_peak_request(command)
         season_sub_key = (
             self._rank.get_spec(command.rank_key).sub_key
             if (global_spec := GLOBAL_RANKS.get(command.rank_key)) is not None
             and global_spec.beast_metric
             else self._rank.current_peak_sub_key()
-            if spec.season_limited
+            if peak is not None
             else None
         )
         if spec.season_limited and season_sub_key is None:

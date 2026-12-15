@@ -10,6 +10,7 @@ import math
 from collections.abc import Mapping
 from dataclasses import fields, is_dataclass
 from datetime import date, datetime, time
+from enum import Enum
 from typing import Any
 
 
@@ -76,6 +77,11 @@ def _normalize(value: object) -> Any:  # noqa: C901, PLR0911
         if not math.isfinite(value):
             raise RenderDocumentCacheKeyError
         return value
+    if isinstance(value, Enum):
+        return {
+            "enum": f"{type(value).__module__}.{type(value).__qualname__}",
+            "name": value.name,
+        }
     if isinstance(value, (datetime, date, time)):
         return {"time": value.isoformat()}
     if isinstance(value, bytes):

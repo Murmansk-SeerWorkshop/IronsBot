@@ -10,6 +10,7 @@ from typing_extensions import Self
 
 from ironsbot.core.commands import json_object
 from ironsbot.core.messaging import AiIntentAction
+from ironsbot.core.project_defaults import default_value
 
 KEYWORDS_REQUIRED_ERROR = "enabled AI action must configure keywords"
 MESSAGE_REQUIRED_ERROR = "message AI action must configure message"
@@ -24,61 +25,39 @@ AI_REPLY_PROMPT_REQUIRED_ERROR = "ai_reply AI action must configure reply_prompt
 UNKNOWN_AI_ACTION_ERROR = (
     "unknown AI intent action must configure a complete action definition"
 )
-DEFAULT_AI_PROMPT = (
-    "你是 IronsBot，一个接入 QQ 群的赛尔号信息查询机器人。"
-    "回答应简洁、友好、诚实；无法确认时直接说明不确定，不要编造。"
+DEFAULT_AI_PROMPT = default_value("ai.prompt")
+DEFAULT_AI_ADMIN_NOTICE_COOLDOWN_SECONDS = default_value(
+    "ai.admin_notice_cooldown_seconds"
 )
-DEFAULT_AI_ADMIN_NOTICE_COOLDOWN_SECONDS = 600.0
-DEFAULT_TEAM_RECOMMEND_INTENT = (
-    "Judge whether the message means the sender wants to join, apply for, or find "
-    "a Seer team/guild. Answer yes only when the sender asks to join, asks whether "
-    "they can enter, or asks how to apply. Answer no when the message only queries "
-    "team data, discusses team resources, asks someone to buy resources, or casually "
-    "mentions teams."
+DEFAULT_TEAM_RECOMMEND_INTENT = default_value(
+    "templates.ai_actions.team_recommend.intent"
 )
-DEFAULT_KEYWORD_INFO_PROMPT = (
-    "You are IronsBot, a concise QQ group assistant.\n"
-    "Matched action: {action_id}\n"
-    "Keywords: {keywords}\n"
-    "User message: {message}\n"
-    "Reply briefly and directly. If real-time bot data is needed, say which bot "
-    "command or feature should be used instead of inventing data."
+DEFAULT_KEYWORD_INFO_PROMPT = default_value(
+    "templates.ai_actions.keyword_info.reply_prompt"
 )
 
 
 def builtin_ai_actions() -> dict[str, AiIntentAction]:
     return {
-        "team_recommend": AiIntentAction(
-            id="team_recommend",
-            feature="ai_intent_team_recommend",
-            keywords=["战队"],
-            action="team_recommend",
-            intent=DEFAULT_TEAM_RECOMMEND_INTENT,
-            include_team_resource_notice=False,
-        ),
-        "keyword_info": AiIntentAction(
-            id="keyword_info",
-            action="ai_reply",
-            intent=(
-                "The message is asking for information or explanation about "
-                "the configured keywords."
-            ),
-            reply_prompt=DEFAULT_KEYWORD_INFO_PROMPT,
-        ),
+        key: AiIntentAction(id=key, **item)
+        for key, item in default_value("templates.ai_actions").items()
     }
 
 
 def default_ai_actions() -> dict[str, AiIntentAction]:
-    return {}
+    return {
+        key: AiIntentAction.model_validate(item)
+        for key, item in default_value("ai.intent_actions").items()
+    }
 
 
 class AiProviderConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
     api_key: str = Field(default="", exclude=True, repr=False)
     base_url: str
     models: list[str]
-    thinking: bool = False
+    thinking: bool = default_value("templates.AiProviderConfig.thinking")
 
     @field_validator("base_url")
     @classmethod
@@ -106,25 +85,29 @@ class AiProviderConfig(BaseModel):
 
 
 class AiConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", validate_default=True)
 
-    provider_order: list[str] = Field(default_factory=list)
-    providers: dict[str, AiProviderConfig] = Field(default_factory=dict)
-    prompt: str = DEFAULT_AI_PROMPT
-    history_turns: int = Field(default=6, ge=0, le=20)
-    memory: bool = True
-    memory_path: Path = Path("data/ai_chat/memory.sqlite")
-    memory_turns: int = Field(default=8, ge=0, le=50)
-    memory_max_chars: int = Field(default=1200, gt=0)
-    timeout: float = Field(default=45.0, gt=0)
-    max_tokens: int = Field(default=800, gt=0)
-    temperature: float = Field(default=0.7, ge=0, le=2)
-    max_reply_chars: int = Field(default=1500, gt=0)
+    provider_order: list[str] = Field(
+        default_factory=lambda: default_value("ai.provider_order")
+    )
+    providers: dict[str, AiProviderConfig] = Field(
+        default_factory=lambda: default_value("ai.providers")
+    )
+    prompt: str = default_value("ai.prompt")
+    history_turns: int = Field(default=default_value("ai.history_turns"), ge=0, le=20)
+    memory: bool = default_value("ai.memory")
+    memory_path: Path = Path(default_value("ai.memory_path"))
+    memory_turns: int = Field(default=default_value("ai.memory_turns"), ge=0, le=50)
+    memory_max_chars: int = Field(default=default_value("ai.memory_max_chars"), gt=0)
+    timeout: float = Field(default=default_value("ai.timeout"), gt=0)
+    max_tokens: int = Field(default=default_value("ai.max_tokens"), gt=0)
+    temperature: float = Field(default=default_value("ai.temperature"), ge=0, le=2)
+    max_reply_chars: int = Field(default=default_value("ai.max_reply_chars"), gt=0)
     admin_notice_cooldown_seconds: float = Field(
-        default=DEFAULT_AI_ADMIN_NOTICE_COOLDOWN_SECONDS,
+        default=default_value("ai.admin_notice_cooldown_seconds"),
         ge=0,
     )
-    intent_actions_enabled: bool = True
+    intent_actions_enabled: bool = default_value("ai.intent_actions_enabled")
     intent_actions: dict[str, AiIntentAction] = Field(
         default_factory=default_ai_actions
     )
@@ -139,11 +122,11 @@ class AiConfig(BaseModel):
                     "and underscores, starting with a letter"
                 )
 
-        if not self.provider_order:
-            self.provider_order = aliases
+        if not self.provider_order and "provider_order" not in self.model_fields_set:
+            self.provider_order.extend(aliases)
         if len(self.provider_order) != len(set(self.provider_order)):
             raise ValueError("ai.provider_order contains duplicates")  # noqa: TRY003
-        if set(self.provider_order) != set(aliases):
+        if self.provider_order and set(self.provider_order) != set(aliases):
             raise ValueError(  # noqa: TRY003
                 "ai.provider_order must contain every declared provider exactly once"
             )
@@ -252,7 +235,7 @@ def _resolve_action_map(
     configured_actions: dict[str, AiIntentAction],
 ) -> dict[str, AiIntentAction]:
     builtins = builtin_ai_actions()
-    resolved = default_ai_actions()
+    resolved: dict[str, AiIntentAction] = {}
 
     for raw_action_id, action in configured_actions.items():
         action_id = raw_action_id.strip()

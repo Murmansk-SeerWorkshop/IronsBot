@@ -5,6 +5,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from ironsbot.services.seer.peak_modes import PeakType
+from ironsbot.services.seer.rendering.peak_pool_vote import peak_vote_title
+
 if TYPE_CHECKING:
     from ironsbot.services.seer.peak import (
         PeakPetRankRenderInput,
@@ -26,16 +29,17 @@ def peak_pool_text(snapshot: PeakPoolRenderSnapshot, title: str) -> str:
 
 
 def peak_vote_text(pools: tuple[PeakVotePoolInput, ...], generated_at: str) -> str:
-    return (
-        generated_at
-        + "\n"
-        + "\n".join(
-            pool.title
-            + "："
-            + "、".join(f"{item.name} {item.score}" for item in pool.items)
-            for pool in pools
+    title = peak_vote_title(pools)
+    unit = "热度 " if pools[0].mode is PeakType.MASTER else ""
+    lines = [title, generated_at]
+    for pool in pools:
+        names = {pet.id: pet.name for pet in pool.pets}
+        rows = (
+            f"{names.get(item.id) or item.name or item.id} {unit}{item.score}"
+            for item in pool.items
         )
-    )
+        lines.append(pool.title + "：" + ("、".join(rows) or "暂无数据"))
+    return "\n".join(lines)
 
 
 def peak_pet_rank_text(result: PeakPetRankRenderInput) -> str:

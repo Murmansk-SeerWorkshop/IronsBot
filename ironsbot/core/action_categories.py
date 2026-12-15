@@ -70,6 +70,7 @@ _LOCAL_ACTIONS = frozenset(
         "team_resource.unsubscribe",
         "team_resource.list",
         "bilibili.accounts",
+        "bilibili.status",
         "bilibili.push_mode",
         "bilibili.private_push_mode",
         "docker_update.restart",
