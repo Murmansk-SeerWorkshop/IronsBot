@@ -23,9 +23,9 @@ def test_public_archive_only_trusts_main_pushes() -> None:
     assert job["if"] == "github.ref == 'refs/heads/main'"
     assert job["uses"] == "./.github/workflows/archive-history-reusable.yml"
     assert job["with"]["tooling_revision"] == "${{ github.sha }}"
-    assert job["secrets"]["archive_deploy_key"] == (
-        "${{ secrets.HISTORY_ARCHIVE_SSH_KEY }}"
-    )
+    assert job["secrets"] == {
+        "archive_app_private_key": "${{ secrets.HISTORY_ARCHIVE_APP_PRIVATE_KEY }}"
+    }
 
 
 def test_reusable_archive_pins_tooling_and_serializes_targets() -> None:
@@ -48,7 +48,22 @@ def test_reusable_archive_pins_tooling_and_serializes_targets() -> None:
     tooling = next(s for s in steps if s["name"] == "Checkout pinned archive tooling")
     assert tooling["with"]["ref"] == "${{ inputs.tooling_revision }}"
     target = next(s for s in steps if s["name"] == "Checkout cumulative archive")
-    assert target["with"]["ssh-strict"] == "true"
+    auth = next(s for s in steps if s.get("id") == "archive_app")
+    assert steps.index(guard) < steps.index(auth) < steps.index(target)
+    assert auth["if"] == "github.repository == 'Murmansk-SeerWorkshop/IronsBot'"
+    assert auth["with"] == {
+        "client-id": "${{ vars.HISTORY_ARCHIVE_APP_CLIENT_ID }}",
+        "private-key": "${{ secrets.archive_app_private_key }}",
+        "owner": "Murmansk-SeerWorkshop",
+        "repositories": "IronsBot-History-Archive",
+        "permission-contents": "write",
+        "permission-workflows": "write",
+    }
+    assert "ssh-key" not in target["with"]
+    assert target["with"]["token"] == (
+        "${{ github.repository == 'Murmansk-SeerWorkshop/ironsbot-private' "
+        "&& github.token || steps.archive_app.outputs.token }}"
+    )
     assert target["with"]["fetch-depth"] == "0"
     assert target["with"]["repository"] == (
         "${{ github.repository == 'Murmansk-SeerWorkshop/IronsBot' && "

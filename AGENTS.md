@@ -9,6 +9,13 @@
   the cumulative archive and save/verify a complete bundle under
   `E:/IronsBot-history-validation`. Do not rely on after-the-fact automation.
 - A request to commit without pushing also forbids pushing to the history archive.
+- Use GITHUB_TOKEN for same-repository archives. For cross-repository writes,
+  use an organization-owned GitHub App installed only on IronsBot-History-Archive.
+  Grant Contents and Workflows read/write for full snapshots, disable webhooks
+  and keep Actions disabled on the archive. Never reuse production credentials.
+  Set HISTORY_ARCHIVE_APP_CLIENT_ID as an IronsBot Actions variable and
+  HISTORY_ARCHIVE_APP_PRIVATE_KEY as an Actions secret (complete PEM).
+  Verify the archive run and both parents before revoking a rotated key.
 - By default, finish each independently verified change with a separate commit
   and append its original snapshot to the designated history archive before any
   historical folding. A later explicit no-commit/no-push instruction overrides
