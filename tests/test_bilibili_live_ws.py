@@ -413,6 +413,28 @@ async def test_trace_ws_delivery_and_duplicate(
 
 
 @pytest.mark.asyncio
+async def test_trial_observes_without_delivery_targets(tmp_path: Path) -> None:
+    monitor, clock, fetch, messenger = _monitor(tmp_path)
+    _configure(monitor, clock[0] + 1)
+    targets = monitor.service.targets
+    for target in targets.live_targets(UID):
+        targets.preferences.set_category_muted(
+            target, UID, LIVE_REMINDER_PREFERENCE, muted=True
+        )
+    await monitor.tick()
+    fetch.assert_not_awaited()
+    clock[0] += 1
+    await monitor.tick()
+    room = eligible_rooms(monitor, observe_trial=True)[UID]
+    assert not eligible_rooms(monitor)
+    await monitor.handle_signal(UID, room, "LIVE")
+    fetch.assert_awaited_once_with([UID])
+    assert not messenger.calls
+    clock[0] += 86400
+    assert not eligible_rooms(monitor, observe_trial=True)
+
+
+@pytest.mark.asyncio
 async def test_trial_window_and_unsubscribe_during_verification(tmp_path: Path) -> None:
     monitor, clock, fetch, messenger = _monitor(tmp_path)
     _configure(monitor, clock[0] + 1)

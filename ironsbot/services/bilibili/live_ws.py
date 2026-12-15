@@ -43,11 +43,15 @@ def socket_uids(monitor: BiliLiveMonitor) -> set[int]:
     return set(cfg.uids) if cfg.trial_uid is None else set()
 
 
-def eligible_rooms(monitor: BiliLiveMonitor) -> dict[int, int]:
+def eligible_rooms(
+    monitor: BiliLiveMonitor, *, observe_trial: bool = False
+) -> dict[int, int]:
     targets = monitor.service.targets
     rooms = {}
     for uid in socket_uids(monitor).intersection(targets.monitored_uids()):
-        if targets.live_targets(uid):
+        if targets.live_targets(uid) or (
+            observe_trial and uid == monitor.service.config.live_socket.trial_uid
+        ):
             account = monitor.store.account(uid)
             if account.room_id > 0 and account.status is not None:
                 rooms[uid] = account.room_id
@@ -60,7 +64,7 @@ async def _consume(
     cfg = monitor.service.config.live_socket
     async with aclosing(connect(uid, room, cfg.heartbeat_seconds)) as events:
         async for event in events:
-            if eligible_rooms(monitor).get(uid) != room:
+            if eligible_rooms(monitor, observe_trial=True).get(uid) != room:
                 return
             monitor.socket_counts[uid, event] += 1
             if event == "heartbeat":
@@ -85,7 +89,7 @@ async def _watch(
 ) -> None:
     cfg = monitor.service.config.live_socket
     attempt = 0
-    while eligible_rooms(monitor).get(uid) == room:
+    while eligible_rooms(monitor, observe_trial=True).get(uid) == room:
         connected_at = monitor.clock()
         minimum = 0.0
         reason = "closed"
@@ -135,7 +139,7 @@ async def run_live_sockets(monitor: BiliLiveMonitor, connect: Connect) -> None:
                     expiry,
                 )
                 return
-            rooms = eligible_rooms(monitor)
+            rooms = eligible_rooms(monitor, observe_trial=True)
             for uid, (room, task) in list(tasks.items()):
                 if task.done() or rooms.get(uid) != room:
                     task.cancel()
