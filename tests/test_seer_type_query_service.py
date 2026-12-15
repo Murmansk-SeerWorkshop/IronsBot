@@ -481,6 +481,7 @@ async def test_native_published_queries_cache_and_delivery(  # noqa: C901, PLR09
         PeakRenderSession,
         normalize_peak_vote_time,
     )
+    from ironsbot.services.seer.peak_modes import PeakType
     from ironsbot.services.seer.rank_models import RankEntry
 
     if kind == "player_lineup":
@@ -650,7 +651,9 @@ async def test_native_published_queries_cache_and_delivery(  # noqa: C901, PLR09
                     result = (
                         await service.vote(progress)
                         if kind == "peak_pool_vote"
-                        else await service.pet_rank("竞技精灵总榜", progress)
+                        else await service.pet_rank(
+                            PeakType.STANDARD, progress, monthly=False
+                        )
                     )
                     assert result.image is not None, result.message
                     return QueryReply(image=result.image)

@@ -19,6 +19,7 @@ class SeerInfoReference(str, Enum):
     PEAK_POOL = "peak_pool"
     PEAK_MASTER_POOL = "peak_master_pool"
     PEAK_VOTE = "peak_vote"
+    PEAK_MASTER_VOTE = "peak_master_vote"
     PEAK_STANDARD_PLAYER_RANK = "peak_standard_player_rank"
     PEAK_WILD_PLAYER_RANK = "peak_wild_player_rank"
     PEAK_EXPERT_PLAYER_RANK = "peak_expert_player_rank"
@@ -46,7 +47,8 @@ _URLS: dict[SeerInfoReference, str] = {
     SeerInfoReference.BILIBILI_HISTORY: f"{_BASE_URL}/bilibili",
     SeerInfoReference.PEAK_POOL: f"{_BASE_URL}/peak/pvpban",
     SeerInfoReference.PEAK_MASTER_POOL: f"{_BASE_URL}/peak/pvpcostmode",
-    SeerInfoReference.PEAK_VOTE: f"{_BASE_URL}/peak/pvpvote",
+    SeerInfoReference.PEAK_VOTE: f"{_BASE_URL}/peak/pvpvote?voteTab=pvp",
+    SeerInfoReference.PEAK_MASTER_VOTE: f"{_BASE_URL}/peak/pvpvote?voteTab=costMode",
 }
 
 
@@ -80,6 +82,7 @@ _CONFIG_FIELDS: dict[SeerInfoReference, str] = {
     SeerInfoReference.PEAK_POOL: "peak_pool",
     SeerInfoReference.PEAK_MASTER_POOL: "peak_pool",
     SeerInfoReference.PEAK_VOTE: "peak_vote",
+    SeerInfoReference.PEAK_MASTER_VOTE: "peak_vote",
     **dict.fromkeys(
         (
             SeerInfoReference.PEAK_STANDARD_PLAYER_RANK,
@@ -117,6 +120,13 @@ _CONFIG_FIELDS: dict[SeerInfoReference, str] = {
         "peak_pet_rank",
     ),
 }
+
+
+def peak_vote_directory() -> str:
+    return (
+        f"竞技池票选：{_URLS[SeerInfoReference.PEAK_VOTE]}\n"
+        f"大师模式票选：{_URLS[SeerInfoReference.PEAK_MASTER_VOTE]}"
+    )
 
 
 class SeerInfoReferences:

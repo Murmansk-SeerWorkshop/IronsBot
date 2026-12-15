@@ -620,10 +620,49 @@ windows = [{ start = "07:00", end = "23:00", minutes = 5 }]
 # Example: 5
 check_second = 5
 
-# EN: Check every half-hour from 10:00 through 20:00 at seconds 2, 5, 10 and 30.
+# EN: Check 5, 20 and 60 seconds after each half-hour from 10:00 through 20:00.
 #     The end boundary is exclusive; set [] to disable release-time checks.
-# ZH: 10:00 至 20:00（含）每半小时在第 2、5、10、30 秒检查；20:30 不检查，设为 [] 可关闭。
-boost_windows = [{ start = "10:00:00", end = "20:30:00", interval_minutes = 30, offset_seconds = [2, 5, 10, 30] }]
+# ZH: 10:00 至 20:00（含）每半小时后第 5、20、60 秒检查，60 指下一分钟第 0 秒。
+boost_windows = [{ start = "10:00:00", end = "20:30:00", interval_minutes = 30, offset_seconds = [5, 20, 60] }]
+
+[bilibili.detail_backoff]
+# EN: Enable locally to limit automatic retries on explicit risk responses only.
+# ZH: 本地风控退避默认关闭。个人配置改为 true 才开启；服务端 Retry-After 始终生效。
+enabled = false
+cooldown_seconds = [600, 1800]
+identity_window_seconds = 300
+identity_distinct_limit = 3
+identity_pause_seconds = 1800
+identity_retry_seconds = 3600
+
+[bilibili.edits]
+# EN: Explicit UID maps replace the shipped list. Use uids = {} to disable edits.
+# ZH: 仅对已监控且在名单内的 UID 检查编辑。每个 UID 单独限额；uids = {} 关闭编辑。
+limit_per_uid = 10
+concurrency = 2
+uids = { "1310714247" = {} }
+# EN: Omit to reuse polling.windows. An explicit [] disables hourly reviews.
+# ZH: 省略时沿用轮询时段；[] 只关闭整点复查。单独指定时不需要 minutes。
+# windows = [{ start = "07:00", end = "23:00" }]
+
+[bilibili.follow_feed]
+comparison_minutes = 30
+# EN: Activation also requires a passed comparison report for this viewer and roster.
+# ZH: 默认仍走原轮询。切换还需要匹配当前登录身份与名单的合格对照报告。
+enabled = false
+verify_interval_minutes = 60
+max_pages = 5
+# comparison_start = 2026-01-01T10:00:00+08:00
+
+[bilibili.live_socket]
+# EN: Disabled until a real, authorized trial. Supply start with explicit timezone.
+# ZH: 首轮只写 trial_uid 和固定的试点开始时间，不填写常驻 uids。
+enabled = false
+uids = []
+healthy_poll_seconds = 600
+heartbeat_seconds = 30
+# trial_uid = 3546891069426384
+# trial_start = 2026-01-01T10:00:00+08:00
 
 [bilibili.push]
 # EN: Combine eligible static images before the first send attempt.

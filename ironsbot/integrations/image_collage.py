@@ -4,33 +4,69 @@
 from __future__ import annotations
 
 import math
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from io import BytesIO
 from typing import TYPE_CHECKING
 
-from httpx import HTTPStatusError, TransportError
+from httpx import HTTPStatusError, PoolTimeout, TransportError
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from ironsbot.services.messaging.image_collage import ImageCollageError
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import AsyncIterator, Callable, Sequence
 
-    from httpx import AsyncClient
+    from httpx import AsyncClient, Response
 
 HTTP_SERVER_ERROR = 500
 HTTP_RATE_LIMIT = 429
+
+
+@asynccontextmanager
+async def _image_stream(
+    client: AsyncClient,
+    url: str,
+    observe: Callable[[int, bool], None] | None,
+) -> AsyncIterator[Response]:
+    if observe is None:
+        async with client.stream(
+            "GET", url, timeout=15.0, follow_redirects=True
+        ) as response:
+            yield response
+        return
+    # A failed last hop has no response.history. Record each redirect before
+    # following it, and never send a login cookie to a media host.
+    request = client.build_request("GET", url, timeout=15.0)
+    for hop in range(client.max_redirects + 1):
+        request.headers.pop("cookie", None)
+        response = await client.send(
+            request, auth=None, follow_redirects=False, stream=True
+        )
+        try:
+            target = response.next_request
+            if target is None or hop == client.max_redirects:
+                yield response
+                return
+            observe(response.status_code, False)  # noqa: FBT003 - redirect, not an image
+            request = target
+        finally:
+            await response.aclose()
 
 
 async def fetch_collage_image(
     client: AsyncClient,
     url: str,
     max_bytes: int,
+    *,
+    observe: Callable[[int, bool], None] | None = None,
 ) -> bytes:
+    status = 0
+    complete = False
     try:
-        async with client.stream(
-            "GET", url, timeout=15.0, follow_redirects=True
-        ) as response:
+        async with _image_stream(client, url, observe) as response:
+            if observe is not None:
+                status = response.status_code
             response.raise_for_status()
             content_type = response.headers.get("content-type", "").lower()
             if content_type and not content_type.startswith("image/"):
@@ -40,9 +76,12 @@ async def fetch_collage_image(
                 data.extend(chunk)
                 if len(data) > max_bytes:
                     raise ImageCollageError.source_too_large()  # noqa: TRY301 - stop streaming at the limit
+        complete = bool(data)
     except ImageCollageError:
         raise
     except Exception as error:
+        if isinstance(error, PoolTimeout):
+            observe = None
         failure = ImageCollageError.download_failed()
         failure.retryable = isinstance(
             error, (TransportError, TimeoutError, ConnectionError)
@@ -54,6 +93,9 @@ async def fetch_collage_image(
             )
         )
         raise failure from error
+    finally:
+        if observe is not None:
+            observe(status, complete)
     if not data:
         raise ImageCollageError.empty_response()
     return bytes(data)
