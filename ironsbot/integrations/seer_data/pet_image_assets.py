@@ -7,7 +7,7 @@ import asyncio
 from typing import TYPE_CHECKING
 
 from ironsbot.services.seer.images import to_data_uri
-from ironsbot.services.seer.render_assets import RenderAssetSession
+from ironsbot.services.seer.render_assets import RenderAssetSession, asset_group
 from ironsbot.services.seer.rendering.pet_image_assets import PetImageAssets
 
 if TYPE_CHECKING:
@@ -25,16 +25,20 @@ async def load_pet_image_assets(
     """Fetch distinct usable pet-head and type-icon assets once per render."""
     distinct_resource_ids = tuple(sorted({id_ for id_ in resource_ids if id_ > 0}))
     distinct_type_ids = tuple(sorted({id_ for id_ in type_ids if id_ > 0}))
-    values = await asyncio.gather(
-        *(
-            images.fetch("pet_head", str(resource_id), fallback=False)
-            for resource_id in distinct_resource_ids
-        ),
-        *(
-            images.fetch("element_type", str(type_id), fallback=False)
-            for type_id in distinct_type_ids
-        ),
-    )
+    token = asset_group.set(asset_group.get() or object())
+    try:
+        values = await asyncio.gather(
+            *(
+                images.fetch("pet_head", str(resource_id), fallback=False)
+                for resource_id in distinct_resource_ids
+            ),
+            *(
+                images.fetch("element_type", str(type_id), fallback=False)
+                for type_id in distinct_type_ids
+            ),
+        )
+    finally:
+        asset_group.reset(token)
     head_values = values[: len(distinct_resource_ids)]
     type_values = values[len(distinct_resource_ids) :]
     return PetImageAssets(

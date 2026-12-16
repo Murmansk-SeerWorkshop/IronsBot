@@ -570,7 +570,7 @@ final_cache_max_size_mb = 500
 native_timeout_seconds = 45.0
 asset_memory_max_size_mb = 128
 asset_cache_max_size_mb = 1000
-asset_fetch_max_concurrent = 4
+asset_fetch_max_concurrent = 8
 asset_negative_ttl_seconds = 300.0
 
 [seer.season]
