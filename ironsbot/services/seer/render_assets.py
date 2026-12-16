@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
@@ -28,6 +29,7 @@ if TYPE_CHECKING:
     from ironsbot.services.seer.render_cache import RenderCache
 
 logger = logging.getLogger(__name__)
+asset_group: ContextVar[object | None] = ContextVar("asset_group", default=None)
 
 
 def _record_asset_issue(detail: str) -> str:
@@ -57,6 +59,9 @@ class RenderAssetSession:
         default_factory=dict
     )
     timeout_seconds: float = 45.0
+    _group: object = field(
+        default_factory=object, init=False, compare=False, repr=False
+    )
 
     @property
     def complete(self) -> bool:
@@ -72,6 +77,7 @@ class RenderAssetSession:
         """Judge quality only after a caller's authoritative alternative is tried."""
         waiter = AssetWait()
         token = asset_wait.set(waiter)
+        group_token = asset_group.set(self._group)
         try:
             async with asyncio.timeout(self.timeout_seconds):
                 data = await self.source.fetch(kind, key, fallback=False)
@@ -108,6 +114,7 @@ class RenderAssetSession:
             return data
         finally:
             asset_wait.reset(token)
+            asset_group.reset(group_token)
 
     def entry(self, category: str, content_key: str) -> RenderCacheEntry:
         if (execution := current_render.get()) is not None:

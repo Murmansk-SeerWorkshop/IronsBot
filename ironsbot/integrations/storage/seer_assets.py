@@ -8,6 +8,7 @@ import hashlib
 import logging
 import time
 from collections import OrderedDict
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -25,12 +26,13 @@ from ironsbot.services.seer.images import (
     ImageSourceError,
     ImageSourceStatusError,
 )
+from ironsbot.services.seer.render_assets import asset_group
 from ironsbot.services.seer.render_pipeline import current_render
 
 from .verified_file_cache import VerifiedFileCache
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import AsyncIterator, Awaitable, Callable
     from pathlib import Path
 
     from ironsbot.config.models.seer import RenderConfig
@@ -50,10 +52,68 @@ class SeerAssetStoreLimits:
     negative_ttl_seconds: float
 
 
+@dataclass(eq=False, slots=True)
+class _Ticket:
+    groups: set[object]
+    ready: asyncio.Future[None] | None = None
+
+
+class _AssetQueue:
+    def __init__(self, limit: int) -> None:
+        self._free = limit
+        self._pending: OrderedDict[object, dict[_Ticket, None]] = OrderedDict()
+        self._last: object | None = None
+
+    def join(self, ticket: _Ticket, group: object) -> None:
+        if ticket.ready is None:
+            ticket.groups.add(group)
+        elif not ticket.ready.done():
+            ticket.groups.add(group)
+            self._pending.setdefault(group, {})[ticket] = None
+
+    def _remove(self, ticket: _Ticket) -> None:
+        for group in ticket.groups:
+            queue = self._pending[group]
+            del queue[ticket]
+            if not queue:
+                del self._pending[group]
+
+    def _dispatch(self) -> None:
+        while self._free and self._pending:
+            if self._last in self._pending:
+                self._pending.move_to_end(self._last)
+            group = next(iter(self._pending))
+            ticket = next(iter(self._pending[group]))
+            # A shared flight can win on any render's turn, but only once.
+            self._remove(ticket)
+            self._last = group
+            self._free -= 1
+            assert ticket.ready is not None
+            ticket.ready.set_result(None)
+
+    @asynccontextmanager
+    async def slot(self, ticket: _Ticket) -> AsyncIterator[None]:
+        ready = ticket.ready = asyncio.get_running_loop().create_future()
+        for group in ticket.groups:
+            self._pending.setdefault(group, {})[ticket] = None
+        self._dispatch()
+        try:
+            await asyncio.shield(ready)
+            yield
+        finally:
+            if ready.done():
+                self._free += 1
+            else:
+                self._remove(ticket)
+                ready.cancel()
+            self._dispatch()
+
+
 @dataclass(frozen=True, slots=True)
 class _SharedAsset:
     task: asyncio.Task[bytes]
     progress: AssetProgress
+    ticket: _Ticket
 
 
 class SeerAssetStore:
@@ -71,7 +131,7 @@ class SeerAssetStore:
         self._spawn = spawn
         self._memory = _MemoryAssetCache(limits.memory_max_size_bytes)
         self._disk = VerifiedFileCache(cache_dir, limits.disk_max_size_bytes)
-        self._network = asyncio.Semaphore(limits.max_network_concurrent)
+        self._queue = _AssetQueue(limits.max_network_concurrent)
         self._negative_ttl_seconds = limits.negative_ttl_seconds
         self._negative: dict[str, float] = {}
         self._inflight: dict[str, _SharedAsset] = {}
@@ -145,21 +205,26 @@ class SeerAssetStore:
     ) -> tuple[bytes, str]:
         flight_key = f"{cache_key}:{flight_policy}" if flight_policy else cache_key
         shared = self._inflight.get(flight_key)
+        render = current_render.get()
+        group = render.trace_id if render is not None else asset_group.get() or "direct"
         if shared is None:
+            ticket = _Ticket({group})
             progress = AssetProgress(cache_key[:12])
             token = shared_asset_progress.set(progress)
             waiter_token = asset_wait.set(None)
             try:
                 task = self._spawn(
-                    self._load_or_fetch(cache_key, fetch),
+                    self._load_or_fetch(cache_key, fetch, ticket),
                     name=f"seer-asset:{cache_key}",
                 )
             finally:
                 asset_wait.reset(waiter_token)
                 shared_asset_progress.reset(token)
-            shared = _SharedAsset(task, progress)
+            shared = _SharedAsset(task, progress, ticket)
             self._inflight[flight_key] = shared
             task.add_done_callback(lambda done: self._finish_fetch(flight_key, done))
+        else:
+            self._queue.join(shared.ticket, group)
         if (waiter := asset_wait.get()) is not None:
             waiter.progress = shared.progress
             waiter.task = shared.task
@@ -176,6 +241,7 @@ class SeerAssetStore:
         self,
         cache_key: str,
         fetch: Callable[[], Awaitable[bytes]],
+        ticket: _Ticket,
     ) -> bytes:
         asset_stage("磁盘缓存读取")
         if (asset := await asyncio.to_thread(self._disk.get, cache_key)) is not None:
@@ -183,16 +249,17 @@ class SeerAssetStore:
                 progress.source = "disk-cache"
             self._memory.put(cache_key, asset)
             return asset
-        return await self._fetch_and_store(cache_key, fetch)
+        return await self._fetch_and_store(cache_key, fetch, ticket)
 
     async def _fetch_and_store(
         self,
         cache_key: str,
         fetch: Callable[[], Awaitable[bytes]],
+        ticket: _Ticket,
     ) -> bytes:
         try:
             asset_stage("下载名额排队")
-            async with self._network:
+            async with self._queue.slot(ticket):
                 asset_stage("上游请求")
                 token = asset_source.set("unknown")
                 try:
