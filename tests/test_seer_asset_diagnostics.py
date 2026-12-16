@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import logging
 from threading import Event
-from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock
 
@@ -12,6 +11,7 @@ import httpx
 import pytest
 
 from ironsbot.app.lifecycle import TaskOwner
+from ironsbot.integrations.http.clients import HttpClients
 from ironsbot.integrations.http.seer_images import HttpSeerImageSource
 from ironsbot.integrations.storage.seer_assets import (
     SeerAssetStore,
@@ -151,7 +151,7 @@ async def test_upstream_attempts_and_notice_exclude_sensitive_details(
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         source = HttpSeerImageSource(
-            cast("Any", SimpleNamespace(cache=client)),
+            HttpClients(cache=client, origin=client, bilibili=client),
             asset_snapshot_getter=_asset_snapshot,
         )
         owner = TaskOwner()

@@ -7,7 +7,7 @@ import json
 import logging
 import re
 from functools import partial
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from httpx import (
@@ -23,7 +23,6 @@ from httpx import (
 )
 
 from ironsbot.services.seer.asset_diagnostics import (
-    asset_source,
     asset_stage,
     pet_info_portrait_fetch,
 )
@@ -33,17 +32,17 @@ from ironsbot.services.seer.images import (
     MissingImageRepositoryError,
     PreparedImageRequest,
     RetryableImageSourceError,
-    is_retryable_image_error,
     placeholder_image,
     validate_image_data,
 )
 from ironsbot.services.seer.render_pipeline import render_step
 
+from .asset_race import Route, UnavailableRouteError, race
 from .official_seer_assets import official_texture
 from .seer_image_attempts import asset_attempt, attempt_outcome
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Callable
 
     from httpx import Response
 
@@ -54,7 +53,7 @@ if TYPE_CHECKING:
         PublishedRenderAssetSnapshot,
     )
 
-    from .official_seer_assets import Bundle, OfficialSeerAssets, Texture
+    from .official_seer_assets import OfficialSeerAssets
 
 _PINNED_ASSET_PATHS: dict[ImageKind, tuple[tuple[AssetRepositoryKind, str], ...]] = {
     "abnormal": (
@@ -100,8 +99,6 @@ _PINNED_ASSET_ROOTS = (
     "https://raw.githubusercontent.com/{repository}/{revision}/",
     "https://cdn.jsdelivr.net/gh/{repository}@{revision}/",
 )
-_T = TypeVar("_T")
-_MISSING_IMAGE_STATUSES = frozenset({404, 410})
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _LFS_POINTER = re.compile(
     rb"version https://git-lfs.github.com/spec/v1\r?\n"
@@ -132,11 +129,7 @@ _CNB_FALLBACK_PATHS: dict[ImageKind, tuple[str, str, str]] = {
         "countermark_icon/{}.png",
     ),
     "pet_body": (_CNB_BODY_REPOSITORY, _CNB_BODY_REF, "pet_body/{}.png"),
-    "pet_head": (
-        _CNB_SUIT_REPOSITORY,
-        _CNB_SUIT_REF,
-        "defaultpackage_assets_art_ui_assets_pet_head/{}.png",
-    ),
+    # CNB pet heads are WebP, not the published PNG blobs. imgs/head is unrelated.
     "sign_buff": (
         _CNB_SUIT_REPOSITORY,
         _CNB_SUIT_REF,
@@ -155,7 +148,7 @@ _CNB_FALLBACK_PATHS: dict[ImageKind, tuple[str, str, str]] = {
 }
 _LOGGER = logging.getLogger(__name__)
 _PET_INFO_SOURCE_TIMEOUT_SECONDS = 10.0
-_PET_INFO_BLOB_HEDGE_SECONDS = 2.0
+_PET_INFO_BLOB_HEDGE_SECONDS = 0.3
 _PET_INFO_BLOB_TIMEOUT_SECONDS = 25.0
 _PET_INFO_BLOB_MAX_BYTES = 12 * 1024 * 1024
 _PET_INFO_BLOB_MIN_PART_BYTES = 256 * 1024
@@ -179,6 +172,8 @@ class HttpSeerImageSource:
         official_assets: OfficialSeerAssets | None = None,
     ) -> None:
         self._clients = clients
+        self._health = clients.seer_health
+        self._network = clients.seer_asset_slots
         self._official = official_assets
         self._asset_snapshot_getter = asset_snapshot_getter
         self._asset_blob_getter = asset_blob_getter
@@ -221,26 +216,16 @@ class HttpSeerImageSource:
         )
         if blob and kind == "pet_body":
             identity = f"{identity}:blob:{blob}"
-        fetch = partial(
-            self._fetch_urls,
+        operation = partial(
+            self._race_sources,
             kind,
             key,
             snapshot,
             urls,
             cnb_url,
             bounded=bounded,
+            blob=blob,
         )
-        operation = (
-            partial(self._fetch_pet_info_portrait, key, snapshot, fetch)
-            if bounded and cnb_url is not None
-            else fetch
-        )
-        if (
-            self._official is not None
-            and official is not None
-            and blob == official[1].blob
-        ):
-            operation = partial(self._with_official_source, operation, *official)
         return PreparedImageRequest(
             identity=identity,
             fetch=operation,
@@ -248,105 +233,172 @@ class HttpSeerImageSource:
             flight_policy="pet-info" if bounded else "",
         )
 
-    async def _with_official_source(
-        self, primary: Callable[[], Awaitable[bytes]], bundle: Bundle, texture: Texture
-    ) -> bytes:
-        async def read(
-            operation: Callable[[], Awaitable[bytes]],
-        ) -> bytes | ImageSourceError:
-            try:
-                return await operation()
-            except ImageSourceError as error:
-                return error
-
-        async def backup() -> bytes:
-            with asset_attempt("official-unity"):
-                assert self._official is not None
-                return await self._official.fetch(bundle, texture)
-
-        async with asyncio.TaskGroup() as group:
-            original = group.create_task(_capture_asset_source(read(primary)))
-            done, _ = await asyncio.wait(
-                [original], timeout=_PET_INFO_BLOB_HEDGE_SECONDS
-            )
-            if done:
-                result, route = original.result()
-                if isinstance(result, bytes):
-                    asset_source.set(route)
-                    return result
-            official = group.create_task(_capture_asset_source(read(backup)))
-            try:
-                for attempt in asyncio.as_completed((original, official)):
-                    result, route = await attempt
-                    if isinstance(result, bytes):
-                        asset_source.set(route)
-                        return result
-            finally:
-                original.cancel()
-                official.cancel()
-        error, _ = original.result()
-        assert isinstance(error, ImageSourceError)
-        raise error
-
-    async def _fetch_pet_info_portrait(
+    async def _race_sources(  # noqa: PLR0913
         self,
+        kind: ImageKind,
         key: str,
         snapshot: PublishedRenderAssetSnapshot,
-        fetch: Callable[[], Awaitable[bytes]],
+        urls: tuple[str, ...],
+        cnb_url: str | None,
+        *,
+        bounded: bool,
+        blob: str | None,
     ) -> bytes:
-        if (
-            self._asset_blob_getter is None
-            or not (digest := self._asset_blob_getter("pet_body", key, snapshot))
-            or not re.fullmatch(r"[0-9a-f]{40}", digest)
-        ):
-            return await fetch()
-
-        async def read(
-            operation: Callable[[], Awaitable[bytes]],
-        ) -> bytes | ImageSourceError:
-            try:
-                return await operation()
-            except ImageSourceError as error:
-                return error
-
-        retryable = None
-        async with asyncio.TaskGroup() as group:
-            primary = group.create_task(_capture_asset_source(read(fetch)))
-            done, _ = await asyncio.wait(
-                [primary], timeout=_PET_INFO_BLOB_HEDGE_SECONDS
+        timeout = _PET_INFO_SOURCE_TIMEOUT_SECONDS if bounded else None
+        routes = [
+            Route(
+                "github-raw",
+                partial(self._read_url, "github-raw", urls[0], blob, timeout),
             )
-            if done:
-                result, route = primary.result()
-                if isinstance(result, bytes):
-                    asset_source.set(route)
-                    return result
-            backup = group.create_task(
-                _capture_asset_source(read(partial(self._fetch_published_blob, digest)))
-            )
-            cdn = group.create_task(
-                _capture_asset_source(
-                    read(
-                        partial(
-                            self._fetch_verified_portrait_cdn, key, snapshot, digest
-                        )
-                    )
+        ]
+        if self._official and (snapshot.package_version or official_texture(kind, key)):
+            routes.append(
+                Route(
+                    "official-unity",
+                    partial(self._read_official, kind, key, snapshot, blob),
                 )
             )
+        for url in urls[1:]:
+            label = (
+                "github-raw"
+                if url.startswith(_PINNED_ASSET_ROOTS[0].split("{")[0])
+                else "jsdelivr"
+            )
+            routes.append(
+                Route(label, partial(self._read_url, label, url, blob, timeout))
+            )
+        if bounded and cnb_url and blob and re.fullmatch(r"[0-9a-f]{40}", blob):
+            routes.extend(
+                [
+                    Route("github-blob", partial(self._fetch_published_blob, blob)),
+                    Route(
+                        "jsdelivr-fastly",
+                        partial(self._fetch_verified_portrait_cdn, key, snapshot, blob),
+                    ),
+                ]
+            )
+        if self._asset_blob_getter:
+            for alternate in snapshot.fallback_urls.get(kind, {}).get(key, ()):
+                label = "cnb" if alternate.startswith("https://cnb.cool/") else "seerh5"
+                routes.append(
+                    Route(
+                        label,
+                        partial(
+                            self._read_alternate,
+                            kind,
+                            key,
+                            snapshot,
+                            alternate,
+                            label,
+                            timeout,
+                        ),
+                    )
+                )
+            if cnb_url:
+                routes.append(
+                    Route(
+                        "cnb",
+                        partial(
+                            self._read_alternate,
+                            kind,
+                            key,
+                            snapshot,
+                            cnb_url,
+                            "cnb",
+                            timeout,
+                        ),
+                    )
+                )
+        return await race(routes, self._health, second=_PET_INFO_BLOB_HEDGE_SECONDS)
+
+    async def _read_official(
+        self,
+        kind: ImageKind,
+        key: str,
+        snapshot: PublishedRenderAssetSnapshot,
+        blob: str | None,
+    ) -> bytes:
+        assert self._official
+        if not blob and self._asset_blob_getter:
+            blob = await asyncio.to_thread(self._asset_blob_getter, kind, key, snapshot)
+        match = await asyncio.to_thread(
+            self._official.resolve, kind, key, snapshot, blob
+        )
+        if not match:
+            raise UnavailableRouteError("无可靠官方映射")
+        with asset_attempt("official-unity"):
+            return await self._official.fetch(*match)
+
+    async def _read_alternate(  # noqa: PLR0913
+        self,
+        kind: ImageKind,
+        key: str,
+        snapshot: PublishedRenderAssetSnapshot,
+        url: str,
+        label: str,
+        timeout: float | None,
+    ) -> bytes:
+        assert self._asset_blob_getter
+        digest = await asyncio.to_thread(self._asset_blob_getter, kind, key, snapshot)
+        if not digest:
+            raise UnavailableRouteError("缺少发布素材校验值")
+        if label != "cnb":
+            return await self._read_url(label, url, digest, timeout)
+        try:
+            with asset_attempt(label):
+                async with asyncio.timeout(timeout):
+                    data = await self._fetch_cnb(kind, url, digest)
+                validate_image_data(data)
+                self._remember_probe(label, url, data)
+                return data
+        except (HTTPStatusError, RequestError, TimeoutError) as error:
+            raise _image_source_error(error) from error
+
+    def _remember_probe(self, label: str, url: str, data: bytes) -> None:
+        if len(data) > 64 * 1024 or urlsplit(url).query:
+            return
+        digest = hashlib.sha256(data).digest()
+        clients = self._clients
+
+        async def check() -> bool | None:
             try:
-                for attempt in asyncio.as_completed((primary, backup, cdn)):
-                    result, route = await attempt
-                    if isinstance(result, bytes):
-                        asset_source.set(route)
-                        return result
-                    if is_retryable_image_error(result):
-                        retryable = result
-            finally:
-                primary.cancel()
-                backup.cancel()
-                cdn.cancel()
-        if retryable is not None:
-            raise retryable
-        raise ImageSourceError("立绘各来源均未返回可用素材")
+                async with (
+                    clients.seer_asset_slots,
+                    asyncio.timeout(5),
+                    clients.origin.stream("GET", url) as response,
+                ):
+                    if response.status_code in {404, 410}:
+                        return None
+                    response.raise_for_status()
+                    body = await _read_capped_bytes(response, 64 * 1024)
+                    return True if hashlib.sha256(body).digest() == digest else None
+            except (HTTPStatusError, RequestError, TimeoutError):
+                return False
+            except ImageSourceError:
+                return None
+
+        self._health.remember(label, check)
+
+    async def _read_url(
+        self,
+        label: str,
+        url: str,
+        digest: str | None,
+        timeout: float | None,
+    ) -> bytes:
+        try:
+            with asset_attempt(label):
+                async with asyncio.timeout(timeout):
+                    with render_step("素材请求"):
+                        data = await self._get(self._clients.cache, url)
+                asset_stage("校验与解码")
+                with render_step("素材校验与解码"):
+                    validate_image_data(data)
+                    _verify_expected_blob(data, digest)
+                self._remember_probe(label, url, data)
+                return data
+        except (HTTPStatusError, RequestError, TimeoutError) as error:
+            raise _image_source_error(error) from error
 
     async def _fetch_verified_portrait_cdn(
         self, key: str, snapshot: PublishedRenderAssetSnapshot, digest: str
@@ -445,16 +497,19 @@ class HttpSeerImageSource:
     ) -> tuple[bytes, int]:
         # HTTP caches need not understand partial content; the assembled image uses
         # the existing manifest-keyed asset cache after verification instead.
-        async with self._clients.origin.stream(
-            "GET",
-            url,
-            headers={
-                "Accept": accept,
-                "Accept-Encoding": "identity",
-                "Range": f"bytes={start}-{end}",
-            },
-            follow_redirects=False,
-        ) as response:
+        async with (
+            self._network,
+            self._clients.origin.stream(
+                "GET",
+                url,
+                headers={
+                    "Accept": accept,
+                    "Accept-Encoding": "identity",
+                    "Range": f"bytes={start}-{end}",
+                },
+                follow_redirects=False,
+            ) as response,
+        ):
             response.raise_for_status()
             if response.status_code == codes.OK and total is None:
                 cap = _PET_INFO_BLOB_MAX_BYTES
@@ -474,142 +529,6 @@ class HttpSeerImageSource:
             if total is not None and len(data) != cap:
                 raise ImageSourceError(_BLOB_RANGE_ERROR)
             return data, total if total is not None else len(data)
-
-    async def _fetch_urls(  # noqa: C901, PLR0912, PLR0913, PLR0915 - source selection
-        self,
-        kind: ImageKind,
-        key: str,
-        snapshot: PublishedRenderAssetSnapshot,
-        urls: tuple[str, ...],
-        cnb_url: str | None,
-        *,
-        bounded: bool,
-    ) -> bytes:
-        last_error: ImageSourceError | None = None
-        non_missing_error: ImageSourceError | None = None
-        retryable: ImageSourceError | None = None
-        timeout = _PET_INFO_SOURCE_TIMEOUT_SECONDS if bounded else None
-        expected_blob = (
-            self._asset_blob_getter(kind, key, snapshot)
-            if self._asset_blob_getter is not None and kind == "pet_body"
-            else None
-        )
-        for url in urls:
-            try:
-                with asset_attempt(
-                    "github-raw"
-                    if url.startswith(_PINNED_ASSET_ROOTS[0].split("{")[0])
-                    else "jsdelivr"
-                ):
-                    async with asyncio.timeout(timeout):
-                        with render_step("素材请求"):
-                            data = await self._get(self._clients.cache, url)
-                    asset_stage("校验与解码")
-                    with render_step("素材校验与解码"):
-                        validate_image_data(data)
-                        _verify_expected_blob(data, expected_blob)
-            except (  # noqa: PERF203 - alternate upstream after any failed source
-                HTTPStatusError,
-                RequestError,
-                ImageSourceError,
-                TimeoutError,
-            ) as error:
-                last_error = (
-                    error
-                    if isinstance(error, ImageSourceError)
-                    else _image_source_error(error)
-                )
-                if is_retryable_image_error(last_error):
-                    retryable = last_error
-                if (
-                    not isinstance(last_error, ImageSourceStatusError)
-                    or last_error.status_code not in _MISSING_IMAGE_STATUSES
-                ):
-                    non_missing_error = last_error
-            else:
-                return data
-        # Published alternate URLs are usable only with the authoritative blob.
-        alternate_urls = snapshot.fallback_urls.get(kind, {}).get(key, ())
-        alternate_blob = (
-            self._asset_blob_getter(kind, key, snapshot)
-            if alternate_urls and self._asset_blob_getter is not None
-            else None
-        )
-        if alternate_blob:
-            for alternate in alternate_urls:
-                source = (
-                    "cnb" if alternate.startswith("https://cnb.cool/") else "seerh5"
-                )
-                try:
-                    with asset_attempt(source):
-                        async with asyncio.timeout(timeout):
-                            data = await self._get(self._clients.cache, alternate)
-                        asset_stage("校验与解码")
-                        validate_image_data(data)
-                        _verify_expected_blob(data, alternate_blob)
-                except (
-                    HTTPStatusError,
-                    RequestError,
-                    ImageSourceError,
-                    TimeoutError,
-                ) as error:
-                    failure = (
-                        error
-                        if isinstance(error, ImageSourceError)
-                        else _image_source_error(error)
-                    )
-                    if is_retryable_image_error(failure):
-                        retryable = failure
-                    _LOGGER.debug(
-                        "%s image fallback failed: kind=%s error_type=%s",
-                        source,
-                        kind,
-                        type(error).__name__,
-                    )
-                else:
-                    return data
-        if (
-            non_missing_error is not None
-            and cnb_url is not None
-            and self._asset_blob_getter is not None
-            and (expected_blob := self._asset_blob_getter(kind, key, snapshot))
-        ):
-            try:
-                with asset_attempt("cnb"):
-                    async with asyncio.timeout(timeout):
-                        data = await self._fetch_cnb(
-                            kind,
-                            cnb_url,
-                            expected_blob,
-                        )
-                    validate_image_data(data)
-            except (
-                HTTPStatusError,
-                RequestError,
-                ImageSourceError,
-                TimeoutError,
-            ) as error:
-                failure = (
-                    error
-                    if isinstance(error, ImageSourceError)
-                    else _image_source_error(error)
-                )
-                if is_retryable_image_error(failure):
-                    retryable = failure
-                _LOGGER.debug(
-                    "CNB image fallback failed: kind=%s error_type=%s",
-                    kind,
-                    type(error).__name__,
-                )
-            else:
-                return data
-        error = (
-            retryable
-            or non_missing_error
-            or last_error
-            or ImageSourceError("所有图片 URL 均请求失败")
-        )
-        raise error
 
     def _cnb_url_for(
         self,
@@ -665,18 +584,19 @@ class HttpSeerImageSource:
         return data
 
     async def _cnb_lfs_download_url(self, oid: str, size: int) -> str:
-        response = await self._clients.cache.post(
-            f"https://cnb.cool/{_CNB_BODY_REPOSITORY}.git/info/lfs/objects/batch",
-            headers={
-                "Accept": "application/vnd.git-lfs+json",
-                "Content-Type": "application/vnd.git-lfs+json",
-            },
-            json={
-                "operation": "download",
-                "transfers": ["basic"],
-                "objects": [{"oid": oid, "size": size}],
-            },
-        )
+        async with self._network:
+            response = await self._clients.cache.post(
+                f"https://cnb.cool/{_CNB_BODY_REPOSITORY}.git/info/lfs/objects/batch",
+                headers={
+                    "Accept": "application/vnd.git-lfs+json",
+                    "Content-Type": "application/vnd.git-lfs+json",
+                },
+                json={
+                    "operation": "download",
+                    "transfers": ["basic"],
+                    "objects": [{"oid": oid, "size": size}],
+                },
+            )
         response.raise_for_status()
         asset_stage("校验与解码")
         try:
@@ -719,17 +639,10 @@ class HttpSeerImageSource:
         client: AsyncClient,
         url: str,
     ) -> bytes:
-        response = await client.get(url)
+        async with self._network:
+            response = await client.get(url)
         response.raise_for_status()
         return response.content
-
-
-async def _capture_asset_source(operation: Awaitable[_T]) -> tuple[_T, str]:
-    token = asset_source.set("unknown")
-    try:
-        return await operation, asset_source.get()
-    finally:
-        asset_source.reset(token)
 
 
 def _image_source_error(

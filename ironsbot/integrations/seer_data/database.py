@@ -333,6 +333,12 @@ class SeerDatabase:
     ) -> str | None:
         """Resolve a published Git blob for validating a mirror image."""
 
+        source = self.render_asset_source(kind, key, snapshot)
+        return source.rpartition("#blob:")[2] if source else None
+
+    def render_asset_source(
+        self, kind: ImageKind, key: str, snapshot: PublishedRenderAssetSnapshot
+    ) -> str | None:
         try:
             with self.read_snapshot() as current:
                 if current.publication.assets is not snapshot:
@@ -364,7 +370,7 @@ class SeerDatabase:
                         or any(char not in "0123456789abcdef" for char in blob)
                     ):
                         return None
-                    return blob
+                    return source
         except (DataUnavailableError, SQLAlchemyError):
             return None
 
@@ -410,7 +416,8 @@ def _read_publication(engine: Engine) -> SeerPublication:
         rows = session.execute(
             text(
                 "SELECT key, value FROM seerapi_metadata WHERE key IN "
-                "(:revision, :contract, :scopes, :repositories, :bundle, :fallbacks)"
+                "(:revision, :contract, :scopes, :repositories, "
+                ":bundle, :fallbacks, :art)"
             ),
             {
                 "revision": "render_asset_manifest_revision",
@@ -418,6 +425,7 @@ def _read_publication(engine: Engine) -> SeerPublication:
                 "scopes": "render_asset_manifest_complete_scopes",
                 "repositories": "render_asset_manifest_repositories",
                 "bundle": "effect_icon_unity_package_version",
+                "art": "official_art_v1",
                 "fallbacks": "render_asset_fallback_urls",
             },
         ).all()
@@ -439,7 +447,14 @@ def _read_publication(engine: Engine) -> SeerPublication:
         )
         if snapshot is None:
             raise SeerApiReleaseContractError.invalid_render_manifest()
+        try:
+            art = json.loads(values.get("official_art_v1", "{}"))
+        except ValueError:
+            art = {}
         assets = PublishedRenderAssetSnapshot(
+            package_version=values.get("effect_icon_unity_package_version")
+            or (str(art.get("version", "")) if isinstance(art, dict) else ""),
+            official_assets=art if isinstance(art, dict) else {},
             repositories=snapshot.repositories,
             manifest_revision=snapshot.manifest_revision,
             scopes=frozenset(raw_scopes),
