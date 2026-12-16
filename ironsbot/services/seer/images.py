@@ -87,6 +87,8 @@ class PublishedRenderAssetSnapshot:
     fallback_urls: Mapping[str, Mapping[str, tuple[str, ...]]] = field(
         default_factory=dict
     )
+    package_version: str = ""
+    official_assets: Mapping[str, object] = field(default_factory=dict, repr=False)
 
     @property
     def cache_identity(self) -> str:

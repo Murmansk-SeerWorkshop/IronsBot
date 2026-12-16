@@ -165,7 +165,12 @@ def build_seer_rendering_components(
     spawn: TaskSpawner,
 ) -> tuple[SeerImageSource, RenderCoordinator, SeerRenderSessions]:
     """Build the single image source, rendered-image cache, and native gate."""
-    official = OfficialSeerAssets(http_clients.origin, spawn=spawn)
+    http_clients.seer_health.spawn = spawn
+    official = OfficialSeerAssets(
+        http_clients.origin,
+        spawn=spawn,
+        source_getter=seer_database.render_asset_source,
+    )
     images = build_seer_asset_store(
         HttpSeerImageSource(
             http_clients,

@@ -10,6 +10,8 @@ from http.cookiejar import CookieJar, DefaultCookiePolicy
 from hishel.httpx import AsyncCacheClient
 from httpx import AsyncClient
 
+from .asset_health import AssetHealth
+
 logger = logging.getLogger(__name__)
 
 # HTTPX otherwise builds a fresh SSL context for every long-lived client.  The
@@ -37,6 +39,11 @@ class HttpClients:
     cache: AsyncClient = field(default_factory=_cache_client)
     origin: AsyncClient = field(default_factory=_origin_client)
     bilibili: AsyncClient = field(default_factory=_bilibili_client)
+    # All render sessions share these limits. Unity reserves two additional slots.
+    seer_asset_slots: asyncio.Semaphore = field(
+        default_factory=lambda: asyncio.Semaphore(14), init=False
+    )
+    seer_health: AssetHealth = field(default_factory=AssetHealth, init=False)
     seer_blob_slots: asyncio.Semaphore = field(
         default_factory=lambda: asyncio.Semaphore(2), init=False
     )

@@ -109,6 +109,53 @@ async def test_official_route_requires_current_release_blob(
             assert not calls
 
 
+@pytest.mark.asyncio
+async def test_unlisted_head_uses_official_manifest_before_mirror(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    version = "20261204165006"
+    blob = _git_blob(PNG_DATA)
+    entry = f"repo@rev:newseer/assets/art/ui/assets/pet/head/3488.png#blob:{blob}"
+    snapshot = replace(
+        _asset_snapshot(),
+        package_version=version,
+        official_assets={
+            "version": version,
+            "rows": {entry: ["a" * 32, 100, "b" * 64, 200, 200, "c" * 64]},
+        },
+    )
+    order: list[str] = []
+
+    def github(request: httpx.Request) -> httpx.Response:
+        order.append(request.url.host)
+        return httpx.Response(404)
+
+    async def unity(
+        _self: official_seer_assets.OfficialSeerAssets,
+        bundle: official_seer_assets.Bundle,
+        texture: official_seer_assets.Texture,
+    ) -> bytes:
+        order.append("official")
+        assert bundle.version == version
+        assert texture.blob == blob
+        return PNG_DATA
+
+    monkeypatch.setattr(official_seer_assets.OfficialSeerAssets, "fetch", unity)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(github)) as client:
+        source = HttpSeerImageSource(
+            HttpClients(cache=client, origin=client, bilibili=client),
+            asset_snapshot_getter=lambda: snapshot,
+            asset_blob_getter=lambda *_: blob,
+            official_assets=official_seer_assets.OfficialSeerAssets(
+                client,
+                spawn=TaskOwner().create,
+                source_getter=lambda *_: entry,
+            ),
+        )
+        assert await source.fetch("pet_head", "3488", fallback=False) == PNG_DATA
+    assert order == ["raw.githubusercontent.com", "official"]
+
+
 class _ConcurrentDetectingClient(httpx.AsyncClient):
     def __init__(self) -> None:
         super().__init__()
@@ -538,7 +585,6 @@ async def test_pinned_asset_retries_same_revision_through_cdn() -> None:
     [
         ("battle_effect", "battleeffect_abnormal/19.png"),
         ("mintmark", "countermark_icon/12001.png"),
-        ("pet_head", "defaultpackage_assets_art_ui_assets_pet_head/12001.png"),
         ("sign_buff", "battleeffect_signbuff/19.png"),
         ("soulmark_icon", "effecticon/19.png"),
         (
@@ -572,6 +618,17 @@ async def test_matching_cnb_images_back_up_transient_primary_failures(
     assert urls[2].startswith("https://cnb.cool/HurryWang/seer-unity-suit-assets/")
     assert "/-/git/raw/main/" in urls[2]
     assert urls[2].endswith(f"/imgs/{cnb_path}")
+
+
+@pytest.mark.asyncio
+async def test_cnb_skips_webp_heads_for_published_png() -> None:
+    async with httpx.AsyncClient() as client:
+        source = HttpSeerImageSource(
+            HttpClients(cache=client, origin=client),
+            asset_snapshot_getter=_asset_snapshot,
+            asset_blob_getter=lambda *_: _git_blob(PNG_DATA),
+        )
+        assert source._cnb_url_for("pet_head", "1", _asset_snapshot()) is None
 
 
 @pytest.mark.asyncio
@@ -649,9 +706,14 @@ async def test_cnb_rejects_stale_bytes_from_another_release() -> None:
             ),
         )
         with pytest.raises(ImageSourceError, match="503"):
-            await source.fetch("pet_head", "3488", fallback=False)
+            await source.fetch("battle_effect", "19", fallback=False)
 
     assert len(urls) == CNB_SOURCE_COUNT
+    assert any(
+        url.startswith("https://cnb.cool/")
+        and url.endswith("/imgs/battleeffect_abnormal/19.png")
+        for url in urls
+    )
 
 
 @pytest.mark.asyncio
