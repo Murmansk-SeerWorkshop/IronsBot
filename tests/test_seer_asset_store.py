@@ -30,6 +30,77 @@ SECOND_FETCH_COUNT = 2
 
 
 @pytest.mark.asyncio
+async def test_cold_heads_share_slots_and_rotate_between_renders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started: asyncio.Queue[str] = asyncio.Queue()
+    release = asyncio.Semaphore(0)
+    limit = 8
+    batch_size = 100
+
+    class Source(FakeImageSource):
+        async def fetch(self, _kind: str, _key: str, *, fallback: bool = True) -> bytes:
+            del fallback
+            started.put_nowait(_key)
+            await release.acquire()
+            return b"asset"
+
+    owner = TaskOwner()
+    store = SeerAssetStore(
+        Source(),
+        tmp_path,
+        SeerAssetStoreLimits(1024, 1024 * 1024, limit, 30),
+        spawn=owner.create,
+    )
+
+    def render(keys: list[str]) -> list[asyncio.Task[bytes]]:
+        token = current_render.set(RenderExecution())
+        try:
+            return [asyncio.create_task(store.fetch("pet_head", key)) for key in keys]
+        finally:
+            current_render.reset(token)
+
+    batch_ready = asyncio.Event()
+    small_ready = asyncio.Event()
+    dispatch = store._queue._dispatch
+
+    def observe_dispatch() -> None:
+        dispatch()
+        pending = sum(map(len, store._queue._pending.values()))
+        if pending == batch_size - limit:
+            batch_ready.set()
+        if pending == batch_size - limit + SECOND_FETCH_COUNT:
+            small_ready.set()
+
+    monkeypatch.setattr(store._queue, "_dispatch", observe_dispatch)
+    tasks = render([str(i) for i in range(batch_size)])
+    try:
+        async with asyncio.timeout(10):
+            active = {await started.get() for _ in range(limit)}
+            await batch_ready.wait()
+            assert started.empty()
+            shared = next(
+                key for key in reversed(range(batch_size)) if str(key) not in active
+            )
+            tasks.extend(render([str(shared), "small"]))
+            await small_ready.wait()
+            release.release()
+            assert await started.get() == str(shared)
+            release.release()
+            assert await started.get() != "small"
+            release.release()
+            assert await started.get() == "small"
+            for _ in tasks:
+                release.release()
+            await asyncio.gather(*tasks)
+            assert started.qsize() == batch_size + 1 - limit - 3
+            assert not store._queue._pending
+    finally:
+        await owner.cancel_all()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_application_owner_cancels_shared_fetch_after_waiter_leaves(
     tmp_path: Path,
 ) -> None:
