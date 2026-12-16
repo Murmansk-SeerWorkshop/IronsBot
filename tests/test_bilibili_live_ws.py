@@ -27,6 +27,7 @@ from ironsbot.integrations.http.bilibili_live_ws import (
     _Op,
     _packet,
     _parameters,
+    _signed_room_query,
     stream_live_events,
 )
 from ironsbot.services.bilibili.http_stats import (
@@ -49,6 +50,14 @@ if TYPE_CHECKING:
     from ironsbot.services.bilibili.live_ws import LiveEvent
 
 _VIEWER = 12340008
+_NAV_DATA = {
+    "isLogin": True,
+    "mid": _VIEWER,
+    "wbi_img": {
+        "img_url": "https://example.org/0123456789abcdef0123456789abcdef.png",
+        "sub_url": "https://example.org/fedcba9876543210fedcba9876543210.png",
+    },
+}
 _SYNTHETIC = (
     f"SESSDATA=test-only-session; DedeUserID={_VIEWER}; buvid3=test-only-device"
 )
@@ -89,9 +98,7 @@ async def test_live_failure_diagnostics(
 ) -> None:
     def serve(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/nav") and endpoint != "nav":
-            return httpx.Response(
-                200, json={"code": 0, "data": {"isLogin": True, "mid": _VIEWER}}
-            )
+            return httpx.Response(200, json={"code": 0, "data": _NAV_DATA})
         if code is None:
             return httpx.Response(status, text="secret-body")
         return httpx.Response(status, json={"code": code, "message": "secret-body"})
@@ -113,9 +120,7 @@ async def test_missing_device_after_login(status: int) -> None:
 
     def serve(request: httpx.Request) -> httpx.Response:
         if request.url.host == "api.bilibili.com":
-            return httpx.Response(
-                200, json={"code": 0, "data": {"isLogin": True, "mid": _VIEWER}}
-            )
+            return httpx.Response(200, json={"code": 0, "data": _NAV_DATA})
         if request.url.host == "www.bilibili.com":
             return httpx.Response(
                 status, headers={"Set-Cookie": "buvid3=test-only-device; Path=/"}
@@ -131,6 +136,18 @@ async def test_missing_device_after_login(status: int) -> None:
         store.save.assert_called_once_with(_SYNTHETIC)
     else:
         store.save.assert_not_called()
+
+
+def test_signed_query_never_falls_back_to_unsigned() -> None:
+    with pytest.raises(LiveSocketUnavailableError):
+        _signed_room_query(123, {})
+    with patch(
+        "ironsbot.integrations.http.bilibili_live_ws.time.time", return_value=1700000000
+    ):
+        query = _signed_room_query(
+            123, {"wbi_img": dict.fromkeys(("img_url", "sub_url"), "a" * 32 + ".png")}
+        )
+    assert query["w_rid"] == "50fcd3f8b68f4b9e5f0e29d728139a85"
 
 
 def test_compressed_frames() -> None:
@@ -255,11 +272,11 @@ async def test_transport_auth_heartbeat_room_and_events(
         assert request.headers["Cookie"] == _SYNTHETIC
         if request.url.host == "api.bilibili.com":
             assert request.url.path == "/x/web-interface/nav"
-            return httpx.Response(
-                200, json={"code": 0, "data": {"isLogin": True, "mid": _VIEWER}}
-            )
+            return httpx.Response(200, json={"code": 0, "data": _NAV_DATA})
         assert request.url.host == "api.live.bilibili.com"
         assert request.url.params["id"] == "123"
+        assert request.url.params["wts"].isdecimal()
+        assert re.fullmatch("[0-9a-f]{32}", request.url.params["w_rid"])
         return httpx.Response(
             200,
             json={
