@@ -6,6 +6,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import re
+import struct
 import warnings
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -13,20 +15,29 @@ from io import BytesIO
 from threading import Lock
 from typing import TYPE_CHECKING
 
-from httpx import HTTPError
+from httpx import HTTPError, HTTPStatusError
 
 from ironsbot.services.seer.asset_diagnostics import asset_stage
-from ironsbot.services.seer.images import ImageSourceError
+from ironsbot.services.seer.images import ImageSourceError, RetryableImageSourceError
+
+from .official_index import parse_index
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from httpx import AsyncClient
 
     from ironsbot.core.tasks import TaskSpawner
+    from ironsbot.services.seer.images import ImageKind, PublishedRenderAssetSnapshot
 
 _ROOT = "https://newseer.61.com/Assets/StandaloneWindows64/DefaultPackage/"
 _LOGGER = logging.getLogger(__name__)
 _UNITY_IMPORT_LOCK = Lock()
 _MAX_READY_BUNDLES = 4
+_ROW_FIELDS = 6
+_MAX_BYTES = 128 * 1024 * 1024
+_SERVER_ERROR = 500
+_CACHE_LIMIT = 2
 
 
 @dataclass(frozen=True)
@@ -34,6 +45,7 @@ class Bundle:
     name: str
     size: int
     sha256: str
+    version: str = ""
 
 
 @dataclass(frozen=True)
@@ -169,7 +181,15 @@ def _decode(data: bytearray, textures: tuple[Texture, ...]) -> dict[str, bytes]:
         import UnityPy
         from UnityPy.classes import Texture2D
 
-    wanted = {f"assets/art/ui/assets/{item.path}.png": item for item in textures}
+    wanted = {
+        (
+            item.path
+            if item.path.startswith("assets/")
+            else f"assets/art/ui/assets/{item.path}.png"
+        ): item
+        for item in textures
+    }
+    seen: set[str] = set()
     result: dict[str, bytes] = {}
     for path, obj in UnityPy.load(bytes(data)).container.items():
         if (item := wanted.get(path.lower())) is None:
@@ -177,62 +197,227 @@ def _decode(data: bytearray, textures: tuple[Texture, ...]) -> dict[str, bytes]:
         texture = obj.deref_parse_as_object() if obj.type.name == "Texture2D" else None
         if not isinstance(texture, Texture2D):
             continue
+        if item.path in seen:
+            result.pop(item.path, None)
+            continue
+        seen.add(item.path)
         image = texture.image.convert("RGBA")
-        if (
+        if not item.rgba or (
             image.size == item.size
             and hashlib.sha256(image.tobytes()).hexdigest() == item.rgba
         ):
             output = BytesIO()
             image.save(output, format="PNG")
-            result[item.path] = output.getvalue()
+            png = output.getvalue()
+            header = b"blob %d\0" % len(png)
+            if (
+                item.rgba
+                or hashlib.sha1(header + png, usedforsecurity=False).hexdigest()
+                == item.blob
+            ):
+                result[item.path] = png
     return result
 
 
 class OfficialSeerAssets:
-    def __init__(self, client: AsyncClient, *, spawn: TaskSpawner) -> None:
+    def __init__(
+        self,
+        client: AsyncClient,
+        *,
+        spawn: TaskSpawner,
+        source_getter: Callable[
+            [ImageKind, str, PublishedRenderAssetSnapshot], str | None
+        ]
+        | None = None,
+    ) -> None:
+        self._source = source_getter
+        self._indices: OrderedDict[str, asyncio.Task[dict[str, tuple[str, int]]]] = (
+            OrderedDict()
+        )
+        self._groups: OrderedDict[Bundle, dict[str, Texture]] = OrderedDict()
+        self._raw: OrderedDict[Bundle, bytearray] = OrderedDict()
         self._client = client
         self._spawn = spawn
         self._workers = asyncio.Semaphore(2)
         self._pending: dict[Bundle, asyncio.Task[dict[str, bytes]]] = {}
         self._ready: OrderedDict[Bundle, dict[str, bytes]] = OrderedDict()
 
+    def resolve(
+        self,
+        kind: ImageKind,
+        key: str,
+        snapshot: PublishedRenderAssetSnapshot,
+        blob: str | None,
+    ) -> tuple[Bundle, Texture] | None:
+        if not blob or not re.fullmatch("[0-9a-f]{40}", blob):
+            return None
+        version = snapshot.package_version
+        pinned = official_texture(kind, key)
+        if (
+            pinned
+            and pinned[1].blob == blob
+            and version in ("", "20261120150210")
+            and not snapshot.official_assets.get("rows")
+        ):
+            return pinned
+        if not self._source or not re.fullmatch("[0-9]{14}", version):
+            return None
+        source = self._source(kind, key, snapshot)
+        if not source or not source.endswith("#blob:" + blob):
+            return None
+        path = source.partition(":")[2].partition("#")[0]
+        if not path.startswith("newseer/assets/") or not path.endswith(".png"):
+            return None
+        path = path.removeprefix("newseer/").lower()
+        return self._resolve_source(snapshot, source, path, blob)
+
+    @staticmethod
+    def _resolve_source(
+        snapshot: PublishedRenderAssetSnapshot, source: str, path: str, blob: str
+    ) -> tuple[Bundle, Texture] | None:
+        version = snapshot.package_version
+        art = snapshot.official_assets
+        rows = art.get("rows")
+        if art.get("version") == version and isinstance(rows, dict) and source in rows:
+            row = rows[source]
+            if not isinstance(row, list) or len(row) != _ROW_FIELDS:
+                return None
+            name, size, sha, w, h, rgba = row
+            if (
+                not all(type(i) is int and i > 0 for i in (size, w, h))
+                or size > _MAX_BYTES
+                or not all(isinstance(i, str) for i in (name, sha, rgba))
+                or not re.fullmatch("[a-f0-9]{32}", name)
+                or not re.fullmatch("[a-f0-9]{64}", sha)
+                or not re.fullmatch("[a-f0-9]{64}", rgba)
+            ):
+                return None
+            return Bundle(name, size, sha, version), Texture(path, blob, (w, h), rgba)
+        bundle = Bundle("", 0, "", version)
+        locations = art.get("locations")
+        if art.get("version") == version and isinstance(locations, dict):
+            match locations.get(path):
+                case [str(name), int(size)] if (
+                    re.fullmatch("[a-f0-9]{32}", name) and 0 < size <= _MAX_BYTES
+                ):
+                    bundle = Bundle(name, size, "", version)
+        references = art.get("references")
+        if art.get("version") == version and isinstance(references, dict):
+            match references.get(source):
+                case [int(width), int(height), str(digest)] if (
+                    width > 0 and height > 0 and re.fullmatch("[a-f0-9]{64}", digest)
+                ):
+                    return bundle, Texture(path, blob, (width, height), digest)
+        known = _BY_PATH.get(
+            path.removeprefix("assets/art/ui/assets/").removesuffix(".png")
+        )
+        if version == "20261120150210" and known and known[1].blob == blob:
+            return known
+        return bundle, Texture(path, blob, (0, 0), "")
+
+    async def _index(self, version: str) -> dict[str, tuple[str, int]]:
+        try:
+            async with self._workers:
+                data = await self._download(
+                    f"PackageManifest_DefaultPackage_{version}.bytes", 16777216
+                )
+            return await asyncio.to_thread(parse_index, bytes(data), version)
+        except (ValueError, struct.error) as exc:
+            raise ImageSourceError("Invalid_official_index") from exc
+
+    async def _download(self, name: str, limit: int) -> bytearray:
+        data = bytearray()
+        try:
+            async with (
+                asyncio.timeout(12),
+                self._client.stream(
+                    "GET", _ROOT + name, follow_redirects=False
+                ) as response,
+            ):
+                response.raise_for_status()
+                async for chunk in response.aiter_bytes():
+                    if len(data) + len(chunk) > limit:
+                        raise ImageSourceError("Oversized_official_asset")
+                    data.extend(chunk)
+        except HTTPStatusError as exc:
+            status = exc.response.status_code
+            if status >= _SERVER_ERROR or status in (408, 429):
+                raise RetryableImageSourceError(str(status)) from exc
+            raise ImageSourceError(str(status)) from exc
+        except (HTTPError, TimeoutError, OSError) as exc:
+            raise RetryableImageSourceError("Official_asset_unavailable") from exc
+        return data
+
     async def fetch(self, bundle: Bundle, texture: Texture) -> bytes:
+        if not bundle.name:
+            version = bundle.version
+            task = self._indices.get(version)
+            if task is None or (task.done() and (task.cancelled() or task.exception())):
+                task = self._spawn(self._index(version), name="seer-official-index")
+                self._indices[version] = task
+                if len(self._indices) > _CACHE_LIMIT:
+                    self._indices.popitem(last=False)
+            entry = (await asyncio.shield(task)).get(texture.path)
+            if not entry:
+                raise ImageSourceError("Missing_official_path")
+            bundle = Bundle(*entry, "", version)
+        return await self._fetch(bundle, texture)
+
+    async def _fetch(self, bundle: Bundle, texture: Texture) -> bytes:
         asset_stage("等待官方资源包校验与解码")
-        if bundle in self._ready:
+        key = repr(texture) if bundle.version else texture.path
+        if key in self._ready.get(bundle, {}):
             self._ready.move_to_end(bundle)
             result = self._ready[bundle]
         else:
+            if bundle.version:
+                self._groups.setdefault(bundle, {})[texture.path] = texture
             task = self._pending.get(bundle)
             if task is None:
                 task = self._spawn(self._load(bundle), name="seer-official-bundle")
                 self._pending[bundle] = task
             result = await asyncio.shield(task)
-        if data := result.get(texture.path):
+        if data := result.get(key):
             return data
         raise ImageSourceError("官方素材包不可用或纹理与发布原图不一致")
 
+    async def _decode_bundle(self, bundle: Bundle, data: bytearray) -> dict[str, bytes]:
+        if not bundle.version:
+            result = await asyncio.to_thread(_decode, data, _CATALOG[bundle])
+        else:
+            result = self._ready.get(bundle, {}).copy()
+            attempted: set[Texture] = set()
+            while wanted := tuple(
+                t
+                for t in self._groups.get(bundle, {}).values()
+                if t not in attempted and repr(t) not in result
+            ):
+                decoded = await asyncio.to_thread(_decode, data, wanted)
+                attempted.update(wanted)
+                result.update(
+                    {repr(t): decoded[t.path] for t in wanted if t.path in decoded}
+                )
+            if result:
+                self._raw[bundle] = data
+                if len(self._raw) > _CACHE_LIMIT:
+                    self._raw.popitem(last=False)
+        return result
+
     async def _load(self, bundle: Bundle) -> dict[str, bytes]:
-        data = bytearray()
         try:
             async with self._workers:
-                async with (
-                    asyncio.timeout(12),
-                    self._client.stream(
-                        "GET", _ROOT + bundle.name, follow_redirects=False
-                    ) as response,
-                ):
-                    response.raise_for_status()
-                    async for chunk in response.aiter_bytes():
-                        if len(data) + len(chunk) > bundle.size:
-                            return {}
-                        data.extend(chunk)
-                if (
-                    len(data) != bundle.size
-                    or hashlib.sha256(data).hexdigest() != bundle.sha256
-                ):
+                data = self._raw.get(bundle)
+                if data is None:
+                    data = await self._download(bundle.name, bundle.size)
+                digest = (
+                    hashlib.sha256(data).hexdigest()
+                    if bundle.sha256
+                    else hashlib.md5(data, usedforsecurity=False).hexdigest()
+                )
+                if len(data) != bundle.size or digest != (bundle.sha256 or bundle.name):
                     return {}
                 try:
-                    result = await asyncio.to_thread(_decode, data, _CATALOG[bundle])
+                    result = await self._decode_bundle(bundle, data)
                 except Exception as error:  # noqa: BLE001 - third-party decoder boundary
                     _LOGGER.warning(
                         "Official bundle decode failed: %s", type(error).__name__
@@ -247,4 +432,5 @@ class OfficialSeerAssets:
                     self._ready.popitem(last=False)
             return result
         finally:
+            self._groups.pop(bundle, None)
             self._pending.pop(bundle, None)
