@@ -11,14 +11,17 @@ https://github.com/SocialSisterYi/bilibili-API-collect/blob/master/docs/live/mes
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
 import struct
+import time
 import zlib
 from enum import IntEnum
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlencode
 
 import httpx
 from websockets.asyncio.client import connect
@@ -204,6 +207,63 @@ def _unavailable(response: BiliResponse) -> LiveSocketUnavailableError:
     return LiveSocketUnavailableError(response.outcome.value, retry)
 
 
+def _signed_room_query(room: int, nav: dict[str, Any]) -> dict[str, str]:
+    """Bind the numeric room query to the same verified nav response."""
+    images = nav.get("wbi_img")
+    parts = []
+    for name in ("img_url", "sub_url"):
+        url = images.get(name) if isinstance(images, dict) else None
+        stem = (
+            url.split("?", 1)[0].rsplit("/", 1)[-1].partition(".")[0]
+            if isinstance(url, str)
+            else ""
+        )
+        if not re.fullmatch(r"[0-9a-fA-F]{32}", stem):
+            raise LiveSocketUnavailableError("nav_wbi_missing", _RISK_DELAY)
+        parts.append(stem)
+    source = "".join(parts)
+    # WBI protocol permutation for the 32-character mixin.
+    offsets = (
+        46,
+        47,
+        18,
+        2,
+        53,
+        8,
+        23,
+        32,
+        15,
+        50,
+        10,
+        31,
+        58,
+        3,
+        45,
+        35,
+        27,
+        43,
+        5,
+        49,
+        33,
+        9,
+        42,
+        19,
+        29,
+        28,
+        14,
+        39,
+        12,
+        38,
+        41,
+        13,
+    )
+    mixin = "".join(source[i] for i in offsets)
+    query = {"id": str(room), "type": "0", "wts": str(int(time.time()))}
+    message = (urlencode(query) + mixin).encode("ascii")
+    query["w_rid"] = hashlib.md5(message, usedforsecurity=False).hexdigest()
+    return query
+
+
 async def _parameters(
     client: AsyncClient, room: int, stats: BiliHttpStats, cookie_store: BiliCookieStore
 ) -> tuple[str, bytes]:
@@ -251,7 +311,7 @@ async def _parameters(
         BiliRequestKind.LIVE,
         stats,
         valid,
-        params={"id": room, "type": 0},
+        params=_signed_room_query(room, nav.payload["data"]),
         headers=headers,
         timeout=10,
         follow_redirects=False,
