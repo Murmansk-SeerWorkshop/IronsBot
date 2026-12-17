@@ -41,7 +41,7 @@ from ironsbot.services.bilibili.live_ws import (
     eligible_rooms,
     run_live_sockets,
 )
-from tests.test_bilibili_live_monitor import UID, _monitor
+from tests.test_bilibili_live_monitor import UID, _monitor, _preview
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -578,11 +578,22 @@ async def test_one_private_target_two_accounts(
     await monitor.tick()
     fetch.assert_awaited_once_with([UID, other])
     assert eligible_rooms(monitor) == {UID: 700002}
+    monitor.service.config = monitor.service.config.model_copy(
+        update={"live_socket": BiliLiveSocketConfig(enabled=True, uids=[UID, other])}
+    )
+    assert eligible_rooms(monitor) == {UID: 700002, other: 700003}
+    monitor.ingest(_preview())
     monitor.socket_rooms[UID] = 700002
-    clock[0] += 10
+    clock[0] += 600
     monitor.socket_heartbeat[UID] = clock[0]
     await monitor.tick(shared_due=True)
     fetch.assert_awaited_with([other])
+    monitor.socket_rooms[other] = 700003
+    clock[0] += 10
+    monitor.socket_heartbeat[other] = clock[0]
+    fetch.reset_mock()
+    await monitor.tick(shared_due=True)
+    fetch.assert_not_awaited()
     clock[0] += 60
     await monitor.tick(shared_due=True)
     fetch.assert_awaited_with([UID, other])

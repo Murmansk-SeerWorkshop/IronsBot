@@ -655,11 +655,10 @@ max_pages = 5
 # comparison_start = 2026-01-01T10:00:00+08:00
 
 [bilibili.live_socket]
-# EN: Disabled until a real, authorized trial. Supply start with explicit timezone.
-# ZH: 首轮只写 trial_uid 和固定的试点开始时间，不填写常驻 uids。
+# EN: List monitored UIDs for persistent WebSocket connections; poll on failure only.
+# ZH: 常驻监听填写 uids，移除试验时间和 trial_uid。健康连接不定时轮询。
 enabled = false
 uids = []
-healthy_poll_seconds = 600
 heartbeat_seconds = 30
 # trial_uid = 3546891069426384
 # trial_start = 2026-01-01T10:00:00+08:00

@@ -60,7 +60,7 @@ def test_live_options_use_current_conversation_policy_and_persist(
     root = service.subscription_options(target)
     submenu = service.subscription_submenu(target, root[-1], read_only=False)
     assert submenu is not None
-    live = next(option for option in submenu[0] if option.label == "直播提醒")
+    live = next(option for option in submenu[0] if option.label == "开播提醒")
     assert live.unsubscribed
     assert not live.group_superuser_only
     forged = replace(live, group_superuser_only=True)
@@ -150,7 +150,7 @@ async def test_live_switch_permissions_on_public_td_entry(
         assert not service.unsubscribe_store.is_unsubscribed(target, key)
         return
     assert "仅超管可修改）" not in next(
-        line for line in text.splitlines() if "直播提醒" in line
+        line for line in text.splitlines() if "开播提醒" in line
     )
     assert "已恢复订阅" in text if account_switch else "已退订" in text
     sessions.record_delivery(

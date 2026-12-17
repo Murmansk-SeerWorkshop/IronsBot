@@ -257,7 +257,7 @@ class BiliTargetService:
             ],
             PushSubscriptionOption(
                 LIVE_ALL_SUBSCRIPTION,
-                "所有B站直播提醒",
+                "所有B站开播提醒",
                 "bili_push",
                 unsubscribed=LIVE_ALL_SUBSCRIPTION in unsubscribed,
             ),
@@ -305,7 +305,7 @@ class BiliTargetService:
             ],
             PushSubscriptionOption(
                 live_subscription_key(uid),
-                "直播提醒",
+                "开播提醒",
                 "bili_push",
                 unsubscribed=not self.live_enabled(
                     conversation, uid, include_global=False
@@ -365,7 +365,7 @@ class BiliTargetService:
                 )
             else:
                 self.unsubscribe_store.restore(conversation, option.key)
-            return f"已{'退订' if muted else '恢复订阅'}：直播提醒。"
+            return f"已{'退订' if muted else '恢复订阅'}：开播提醒。"
         parsed = _category_subscription(option.key)
         if parsed is None:
             return self._toggle_media_subscription(conversation, option)
@@ -492,7 +492,7 @@ class BiliTargetService:
                 or bili_all_subscription_key(stage) in unsubscribed
             ]
             if not self.live_enabled(conversation, uid):
-                muted.append("直播提醒")
+                muted.append("开播提醒")
             if self._category_muted(conversation, uid, LIVE_PREVIEW_CATEGORY):
                 muted.append("直播预告")
             td_text = f"，已退订：{'、'.join(muted)}" if muted else ""

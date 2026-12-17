@@ -85,7 +85,7 @@ async def test_preview_before_start_end_and_repeated_sources(tmp_path: Path) -> 
     monitor.ingest(_preview())
     monitor.ingest(_preview("two", "本周四晚19:00开启直播"))
     await monitor.tick()
-    assert len(messenger.calls) == 1
+    assert not messenger.calls
     assert len(monitor.store.account(UID).schedules) == 1
     clock[0] = START
     fetch.return_value = {
@@ -99,12 +99,12 @@ async def test_preview_before_start_end_and_repeated_sources(tmp_path: Path) -> 
         )
     }
     await asyncio.gather(monitor.tick(), monitor.tick())
-    assert len(messenger.calls) == TWO_NOTICES
+    assert len(messenger.calls) == 1
     account = monitor.store.account(UID)
     assert account.status == 1
     monitor = replace(monitor, _lock=asyncio.Lock(), _bootstrapped=False)
     await monitor.tick(startup=True)
-    assert len(messenger.calls) == TWO_NOTICES
+    assert len(messenger.calls) == 1
     fetch.return_value = {
         UID: LiveObservation(
             UID, 700002, live=False, live_time=0, title="旧标题", name="虚构账号"
@@ -131,7 +131,7 @@ async def test_self_forward_shares_schedule_and_already_sent_notices(
     original = _preview()
     monitor.ingest(original)
     await monitor.tick()
-    assert len(messenger.calls) == 1
+    assert not messenger.calls
     forwarded = dynamic(
         "今晚19点，官方直播间准时开播！",
         uid=UID,
@@ -145,7 +145,7 @@ async def test_self_forward_shares_schedule_and_already_sent_notices(
     assert len(account.schedules) == 1
     assert set(account.schedules[0].sources) == {"one", "self-forward"}
     await monitor.tick()
-    assert len(messenger.calls) == 1
+    assert not messenger.calls
     clock[0] = START
     fetch.return_value = {
         UID: LiveObservation(
@@ -158,10 +158,10 @@ async def test_self_forward_shares_schedule_and_already_sent_notices(
         )
     }
     await monitor.tick()
-    assert len(messenger.calls) == TWO_NOTICES
+    assert len(messenger.calls) == 1
     monitor.ingest(forwarded)
     await monitor.tick()
-    assert len(messenger.calls) == TWO_NOTICES
+    assert len(messenger.calls) == 1
 
 
 @pytest.mark.asyncio
@@ -209,7 +209,7 @@ async def test_no_start_window_ends_ten_minutes_late(tmp_path: Path) -> None:
     clock[0] += 60
     await monitor.tick()
     assert fetch.await_count == before
-    assert len(messenger.calls) == 1
+    assert not messenger.calls
 
 
 @pytest.mark.asyncio
@@ -265,7 +265,17 @@ async def test_outbox_ready_rechecks_subscription_and_fresh_status(
     monitor.ingest(_preview())
     await monitor.tick()
     account = monitor.store.account(UID)
-    notice = monitor.store.notice(f"live:{UID}:{account.schedules[0].key}:before")
+    schedule = account.schedules[0]
+    old = monitor._notice(account, "before", schedule.key, "", clock[0], START, "old")
+    monitor.store.save(account, (old,))
+    await monitor.tick()
+    assert not monitor.store.notices(clock[0])
+    clock[0] = START
+    fetch.return_value[UID] = replace(
+        fetch.return_value[UID], live=True, live_time=int(START)
+    )
+    await monitor.tick()
+    notice = monitor.store.notice(f"live:{UID}:{schedule.key}:started")
     assert notice is not None
     task = StoredDelivery(
         "fake",
@@ -282,6 +292,8 @@ async def test_outbox_ready_rechecks_subscription_and_fresh_status(
         3,
         (1,),
     )
+    legacy = replace(task, intent=replace(task.intent, source_id=old.key))
+    assert await monitor.ready(legacy) is False
     assert await monitor.ready(task) is True
     clock[0] += 60
     fetch.side_effect = LiveStatusUnavailableError("synthetic")
@@ -318,22 +330,11 @@ async def test_status_adapter_validates_identity_and_keeps_unknown_missing() -> 
 
 
 @pytest.mark.asyncio
-async def test_reschedule_replans_only_proven_unsent_pre_notice(tmp_path: Path) -> None:
+async def test_reschedule_only_moves_detection_window(tmp_path: Path) -> None:
     monitor, clock, fetch, messenger = _monitor(tmp_path)
-    monitor.delivery = replace(
-        monitor.delivery, policy=replace(monitor.delivery.policy, max_attempts=1)
-    )
-    messenger.scripted_results = [
-        SendResult(
-            delivered=False,
-            attempted=False,
-            error_code="synthetic_offline",
-            failure_kind=DeliveryFailureKind.TRANSPORT_UNAVAILABLE,
-        )
-    ]
     monitor.ingest(_preview())
     await monitor.tick()
-    assert len(messenger.calls) == 1
+    assert not messenger.calls
     monitor.ingest(
         dynamic(
             "直播原定11月14日19:00，改为11月15日20:00开播",
@@ -348,32 +349,17 @@ async def test_reschedule_replans_only_proven_unsent_pre_notice(tmp_path: Path) 
     clock[0] = schedule.starts_at - 600
     await monitor.tick()
     assert fetch.await_count == TWO_NOTICES
-    assert len(messenger.calls) == TWO_NOTICES
-
-
-@pytest.mark.asyncio
-async def test_successful_pre_notice_is_not_repeated_after_reschedule(
-    tmp_path: Path,
-) -> None:
-    monitor, clock, _, messenger = _monitor(tmp_path)
-    monitor.ingest(_preview())
-    await monitor.tick()
-    monitor.ingest(
-        dynamic(
-            "直播改为11月15日20:00开播",
-            uid=UID,
-            published="2030-11-14T18:51:00+08:00",
-            source="reschedule",
-        )
-    )
-    clock[0] = monitor.store.account(UID).schedules[0].starts_at - 600
-    await monitor.tick()
-    assert len(messenger.calls) == 1
+    assert not messenger.calls
 
 
 @pytest.mark.asyncio
 async def test_uncertain_receipt_is_not_replayed_after_crash(tmp_path: Path) -> None:
-    monitor, _, _, messenger = _monitor(tmp_path)
+    monitor, clock, fetch, messenger = _monitor(tmp_path)
+    await monitor.tick()
+    clock[0] = START
+    fetch.return_value[UID] = replace(
+        fetch.return_value[UID], live=True, live_time=int(START)
+    )
     messenger.scripted_results = [
         SendResult(
             delivered=False,

@@ -6,16 +6,13 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
-import re
 import time
 from collections import Counter
-from dataclasses import dataclass, field, replace
-from datetime import datetime
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from ironsbot.core.outbound import OutboundMessage
-from ironsbot.core.time import TZ_CN
 from ironsbot.services.bilibili.live_models import (
     LiveAccount,
     LiveNotice,
@@ -82,17 +79,14 @@ class BiliLiveMonitor:
         fingerprint = hashlib.sha256(dynamic_content(item).encode()).hexdigest()
         if account.source_revisions.get(preview.source_id) == fingerprint:
             return
-        notices = self._apply_preview(account, preview)
-        if notices is None:
+        if not self._apply_preview(account, preview):
             return
         account.latest_preview_at = preview.published_at
         account.source_revisions[preview.source_id] = fingerprint
         account.source_revisions = dict(list(account.source_revisions.items())[-1000:])
-        self.store.save(account, notices)
+        self.store.save(account)
 
-    def _apply_preview(
-        self, account: LiveAccount, preview: LivePreview
-    ) -> tuple[LiveNotice, ...] | None:
+    def _apply_preview(self, account: LiveAccount, preview: LivePreview) -> bool:
         active = [
             schedule
             for schedule in account.schedules
@@ -102,7 +96,6 @@ class BiliLiveMonitor:
                 or (schedule.start_created and account.status == 1)
             )
         ]
-        notices: tuple[LiveNotice, ...] = ()
         if preview.cancelled:
             selected = [
                 s
@@ -110,7 +103,7 @@ class BiliLiveMonitor:
                 if preview.starts_at is None or s.starts_at == preview.starts_at
             ]
             if len(selected) != 1:
-                return None
+                return False
             selected[0].ended = True
         elif preview.starts_at is not None:
             schedule = next(
@@ -120,10 +113,9 @@ class BiliLiveMonitor:
             if schedule is None and (preview.rescheduled or owned):
                 candidates = owned or active
                 if len(candidates) > 1:
-                    return None
+                    return False
                 schedule = candidates[0] if candidates else None
             if schedule is not None and schedule.starts_at != preview.starts_at:
-                notices = self._reschedule_before(schedule, preview.starts_at)
                 schedule.starts_at = preview.starts_at
             if schedule is None:
                 schedule = LiveSchedule(
@@ -136,44 +128,8 @@ class BiliLiveMonitor:
                 schedule.sources.append(preview.source_id)
             schedule.published_at = preview.published_at
         else:
-            return None
-        return notices
-
-    def _reschedule_before(
-        self, schedule: LiveSchedule, starts_at: float
-    ) -> tuple[LiveNotice, ...]:
-        old = (
-            self.store.notice(schedule.before_notice_key)
-            if schedule.before_notice_key
-            else None
-        )
-        outbox = self.delivery.outbox
-        if old is None or outbox is None:
-            return ()
-        targets = []
-        # Only an atomic skip of a pending unit proves it can safely be re-planned.
-        for target in old.targets:
-            task_id = hashlib.sha256(f"{old.key}:{target}:0".encode()).hexdigest()
-            outbox.skip(task_id, "live_preview_rescheduled")
-            if outbox.result(task_id).error_code == "live_preview_rescheduled":
-                targets.append(target)
-        if not targets:
-            return ()
-        key = f"{old.key}:rescheduled:{int(starts_at)}"
-        schedule.before_notice_key = key
-        scheduled = datetime.fromtimestamp(starts_at, TZ_CN).strftime("%Y-%m-%d %H:%M")
-        return (
-            replace(
-                old,
-                key=key,
-                created_at=starts_at - LIVE_WINDOW_SECONDS,
-                expires_at=starts_at,
-                targets=tuple(targets),
-                text=re.sub(
-                    r"预计开播：[^\n]+", f"预计开播：{scheduled}（北京时间）", old.text
-                ),
-            ),
-        )
+            return False
+        return True
 
     def _bootstrap(self) -> None:
         if self._bootstrapped:
@@ -210,11 +166,9 @@ class BiliLiveMonitor:
                 if uid in sockets and uid in self._recheck:
                     # One delayed HTTP confirmation when the room API lags the event.
                     due = first or age >= LIVE_CHECK_SECONDS
-                elif uid in sockets and not scheduled and self._healthy(account, now):
-                    due = (
-                        first
-                        or age >= self.service.config.live_socket.healthy_poll_seconds
-                    )
+                elif uid in sockets and self._healthy(account, now):
+                    # A preview never overrides a healthy socket.
+                    due = first
                 else:
                     active = scheduled or account.status == 1
                     due = (
@@ -382,8 +336,6 @@ class BiliLiveMonitor:
         else:
             account.status = 0
             account.offline_count = 0
-        if not observation.live and account.status == 0:
-            notices.extend(self._before(account, observation, now))
         account.schedules = [
             s for s in account.schedules if s.starts_at >= now - 30 * 86400
         ]
@@ -432,33 +384,6 @@ class BiliLiveMonitor:
             )
         ]
 
-    def _before(
-        self, account: LiveAccount, observation: LiveObservation, now: float
-    ) -> list[LiveNotice]:
-        notices = []
-        for schedule in account.schedules:
-            if schedule.ended or schedule.before_created or schedule.start_created:
-                continue
-            if schedule.starts_at - LIVE_WINDOW_SECONDS <= now < schedule.starts_at:
-                scheduled = datetime.fromtimestamp(schedule.starts_at, TZ_CN).strftime(
-                    "%Y-%m-%d %H:%M"
-                )
-                notices.append(
-                    self._notice(
-                        account,
-                        "before",
-                        schedule.key,
-                        "",
-                        now,
-                        schedule.starts_at,
-                        f"【B站直播预提醒】{observation.name}\n预计开播：{scheduled}（北京时间）\n"
-                        f"以实际开播为准\nhttps://live.bilibili.com/{observation.room_id}",
-                    )
-                )
-                schedule.before_created = True
-                schedule.before_notice_key = notices[-1].key
-        return notices
-
     def _notice(  # noqa: PLR0913 - explicit durable notice identity and expiry
         self,
         account: LiveAccount,
@@ -483,21 +408,12 @@ class BiliLiveMonitor:
         )
 
     def _valid(self, notice: LiveNotice, account: LiveAccount, now: float) -> bool:
-        if now >= notice.expires_at:
-            return False
-        schedule = next(
-            (s for s in account.schedules if s.key == notice.schedule), None
+        return (
+            notice.kind == "started"
+            and now < notice.expires_at
+            and account.status == 1
+            and account.session == notice.session
         )
-        if notice.kind == "before":
-            return bool(
-                schedule
-                and not schedule.ended
-                and not schedule.start_created
-                and account.status == 0
-                and now < schedule.starts_at
-                and notice.expires_at == schedule.starts_at
-            )
-        return account.status == 1 and account.session == notice.session
 
     async def ready(self, task: StoredDelivery) -> bool | None:
         if task.intent.source_platform != LIVE_SOURCE:
@@ -506,6 +422,7 @@ class BiliLiveMonitor:
             notice = self.store.notice(task.intent.source_id)
             if (
                 notice is None
+                or notice.kind != "started"
                 or task.conversation not in notice.targets
                 or task.conversation
                 not in self.service.targets.live_targets(notice.uid)
@@ -537,6 +454,9 @@ class BiliLiveMonitor:
         pending = set(traces or {})
         for notice in self.store.notices(now):
             if only_uid is not None and notice.uid != only_uid:
+                continue
+            if notice.kind != "started":
+                self.store.complete(notice.key)
                 continue
             account = self.store.account(notice.uid)
             if (
