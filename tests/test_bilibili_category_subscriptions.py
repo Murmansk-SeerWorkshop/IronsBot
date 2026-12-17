@@ -159,7 +159,7 @@ def test_normal_account_has_three_independent_stage_options(
         "动态提醒",
         "动态正文",
         "动态图片",
-        "直播提醒",
+        "开播提醒",
         "直播预告",
     ]
     assert "仅超管可修改" in prompt
