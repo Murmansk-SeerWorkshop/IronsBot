@@ -15,13 +15,13 @@ from ironsbot.services.ai.history import (
 )
 from ironsbot.services.ai.intent import (
     build_intent_prompt,
+    classify_reply,
     contains_any_keyword,
     excluded_by_command,
     format_action_template,
     is_action_allowed,
     is_ai_intent_allowed,
     is_manual_request,
-    reply_is_yes,
 )
 from ironsbot.services.ai.memory import AiMemoryTurn, trim_memory_chars
 from ironsbot.services.error_diagnostics import ErrorDiagnostic
@@ -171,16 +171,16 @@ class AiService:
                 [],
                 source_context,
             )
-            if not completion.reply:
-                return None
-
+            decision = classify_reply(completion.reply or "")
             logger.info(
                 "AI intent action %s classified actor_ref=%s: %r",
                 action.id or "<unnamed>",
                 reference_digest(actor.id),
-                completion.reply,
+                decision,
             )
-            if reply_is_yes(completion.reply):
+            if decision is None:
+                return None
+            if decision:
                 return action
 
         return None
