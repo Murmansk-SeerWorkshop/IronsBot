@@ -95,6 +95,57 @@ class SqliteDynamicDeliveryLedger(ConversationQueueStore):
                 if name not in columns:
                     db.execute(f"ALTER TABLE stages ADD COLUMN {name} {definition}")
             initialize_queue(db, self._now())
+            # The ledger can open before the revision store. Invalidate in the
+            # outbox transaction, even for edits filtered before registration.
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS dynamic_revision_events (
+                    key TEXT PRIMARY KEY, source_id TEXT NOT NULL,
+                    pub_ts REAL NOT NULL, item TEXT NOT NULL,
+                    registered INTEGER NOT NULL DEFAULT 0);
+                CREATE INDEX IF NOT EXISTS revision_image_changes
+                ON dynamic_revision_events(source_id,
+                    json_extract(item,'$._ironsbot_edit.sequence'))
+                WHERE json_extract(item,'$._ironsbot_edit.images_changed')=1;
+                CREATE VIEW IF NOT EXISTS obsolete_image_keys AS
+                    SELECT source_id AS delivery_key FROM dynamic_revision_events
+                    WHERE json_extract(item,'$._ironsbot_edit.images_changed')=1
+                    UNION ALL
+                    SELECT old.key FROM dynamic_revision_events AS old
+                    WHERE EXISTS (
+                        SELECT 1 FROM dynamic_revision_events AS newer
+                        WHERE newer.source_id=old.source_id
+                        AND json_extract(newer.item,'$._ironsbot_edit.images_changed')=1
+                        AND json_extract(newer.item,'$._ironsbot_edit.sequence')
+                            > json_extract(old.item,'$._ironsbot_edit.sequence'));
+                CREATE TRIGGER IF NOT EXISTS supersede_delivery_images
+                AFTER INSERT ON dynamic_revision_events
+                WHEN json_extract(NEW.item,'$._ironsbot_edit.images_changed')=1
+                BEGIN
+                    UPDATE stages SET state='skipped',result=NULL,next_retry=0
+                    WHERE dynamic_id IN (SELECT delivery_key FROM obsolete_image_keys)
+                    AND (stage='image' OR stage LIKE 'image:%')
+                    AND state IN ('pending','waiting','retry');
+                END;
+                UPDATE stages SET state='skipped',result=NULL,next_retry=0
+                    WHERE dynamic_id IN (SELECT delivery_key FROM obsolete_image_keys)
+                    AND (stage='image' OR stage LIKE 'image:%')
+                    AND state IN ('pending','waiting','retry');
+            """)
+            # Late registration and a retry returned by an in-flight upload
+            # must not resurrect a superseded stage.
+            for event in ("INSERT", "UPDATE"):
+                db.execute(f"""
+                    CREATE TRIGGER IF NOT EXISTS reject_old_image_{event}
+                    AFTER {event} ON stages
+                    WHEN NEW.state IN ('pending','waiting','retry')
+                    AND (NEW.stage='image' OR NEW.stage LIKE 'image:%')
+                    AND EXISTS (SELECT 1 FROM obsolete_image_keys
+                                WHERE delivery_key=NEW.dynamic_id)
+                    BEGIN
+                        UPDATE stages SET state='skipped',result=NULL,next_retry=0
+                        WHERE rowid=NEW.rowid;
+                    END
+                """)
 
     def _now(self) -> float:
         return time.time()
