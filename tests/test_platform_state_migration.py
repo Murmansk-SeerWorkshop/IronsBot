@@ -573,6 +573,7 @@ def test_platform_state_migration_converts_all_identity_shapes(tmp_path: Path) -
                    conversation_platform, conversation_account_id,
                    conversation_kind, conversation_id, uid, category, muted
             FROM bili_push_category_preferences
+            ORDER BY category
             """
         ).fetchall() == [
             (
@@ -585,7 +586,8 @@ def test_platform_state_migration_converts_all_identity_shapes(tmp_path: Path) -
                 123,
                 "lottery",
                 1,
-            )
+            ),
+            ("qq_group", "2001", "onebot", "", "group", "2001", 123, "winning", 1),
         ]
         assert connection.execute(
             """

@@ -12,6 +12,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
+from ironsbot.integrations.storage.bilibili_preferences import (
+    PREFERENCE_VERSION,
+    split_lottery_and_winning_preferences,
+    validate_preference_schema,
+)
 from ironsbot.integrations.storage.platform_state_copy import PlatformStateDataError
 from ironsbot.integrations.storage.platform_state_schema import (
     AI_IDENTITY_TABLES,
@@ -61,7 +66,7 @@ _AI_NAMESPACES = frozenset({"ai_memory"})
 _AI_IDENTITY_NAMESPACES = _AI_NAMESPACES
 _IDENTITY_NAMESPACE_VERSIONS = {
     "ai_memory": 2,
-    "bilibili_preferences": 3,
+    "bilibili_preferences": PREFERENCE_VERSION,
     "lucky_skin_watch": 2,
     "player_bindings": 2,
     "player_query_limits": 2,
@@ -337,11 +342,27 @@ def _validate_in_memory(
             qq_official_account_id=qq_official_account_id,
         )
         _validate_target_counts(temporary, expected)
+        added = _finish_preferences(paths.qq_state, temporary[0])
+        if added:
+            expected["bili_push_category_preferences"] += added
     except (PlatformStateDataError, sqlite3.Error) as error:
         raise PlatformStateMigrationError(str(error)) from error
     finally:
         for connection in temporary:
             connection.close()
+
+
+def _finish_preferences(source: Path, target: sqlite3.Connection) -> int:
+    validate_preference_schema(target)
+    target.execute(
+        "CREATE INDEX IF NOT EXISTS idx_bili_push_preferences_uid "
+        "ON bili_push_preferences (uid, principal_kind, principal_id)"
+    )
+    if _namespace_versions(source).get("bilibili_preferences", 0) >= PREFERENCE_VERSION:
+        return 0
+    before = target.total_changes
+    split_lottery_and_winning_preferences(target)
+    return target.total_changes - before
 
 
 def _build_targets(
@@ -364,6 +385,7 @@ def _build_targets(
             connections,
             qq_official_account_id=qq_official_account_id,
         )
+        _finish_preferences(paths.qq_state, connections[0])
     except BaseException:
         for connection in connections:
             connection.rollback()
