@@ -24,6 +24,10 @@ _EVICTION_RESERVE_PERCENT = 5
 _SHA256_CHARACTERS = frozenset("0123456789abcdef")
 
 
+class CacheWriterBusyError(BlockingIOError):
+    """Another process or cache instance owns the current write transaction."""
+
+
 class VerifiedFileCache:
     """Store byte values behind atomically replaced, checksum-backed entries."""
 
@@ -62,7 +66,7 @@ class VerifiedFileCache:
                     msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
             except (BlockingIOError, PermissionError) as exc:
                 message = "Cache directory already has an active writer"
-                raise BlockingIOError(message) from exc
+                raise CacheWriterBusyError(message) from exc
             self._claim(fd)
             yield
         except BaseException:
