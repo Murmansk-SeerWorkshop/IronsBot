@@ -51,6 +51,7 @@ if TYPE_CHECKING:
         RankPageCacheRefreshCommand,
         RankPageCacheStatusCommand,
     )
+    from ironsbot.services.seer.rank_models import RankRangeResult
     from ironsbot.services.seer.rank_page_refresh import RankPageRefreshService
 
 ProgressReporter = Callable[[str], Awaitable[None]]
@@ -121,7 +122,7 @@ class RankAdminService:
             )
         )
         try:
-            item_count = await self._requests.run(
+            result = await self._requests.run(
                 lambda: self._cache_global_batch(
                     self._headless.get_game(),
                     command,
@@ -136,15 +137,21 @@ class RankAdminService:
                 range_failure(command.start_rank, command.end_rank, error),
                 request_succeeded=False,
             )
+        item_count = len(result.items)
+        failure = result.write_failure
         return RankListPreparedReply(
             build_rank_batch_result_message(
                 spec,
                 command,
                 item_count=item_count,
-                requested_count=requested_count,
                 request_count=request_count,
+                write_failure=failure.reason if failure is not None else None,
             ),
-            request_succeeded=item_count == requested_count,
+            request_succeeded=(
+                item_count == requested_count
+                and result.incomplete_reason is None
+                and failure is None
+            ),
         )
 
     def page_status(self, command: RankPageCacheStatusCommand) -> str:
@@ -210,7 +217,7 @@ class RankAdminService:
         *,
         actor: ActorRef,
         progress: ProgressReporter,
-    ) -> str:
+    ) -> RankListPreparedReply:
         await progress(build_rank_page_refresh_start_message(command))
         rank_keys = None if command.rank_key is None else [command.rank_key]
         result = await self._page_refresh.refresh(
@@ -218,7 +225,10 @@ class RankAdminService:
             rank_keys,
             actor=actor,
         )
-        return build_rank_page_refresh_result_message(result)
+        return RankListPreparedReply(
+            build_rank_page_refresh_result_message(result),
+            request_succeeded=result.success == result.total,
+        )
 
     def cache_status(self, conversation: ConversationRef | None) -> str:
         policy = self._policy
@@ -263,13 +273,13 @@ class RankAdminService:
         *,
         spec: GlobalRankSpec,
         request_count: int,
-    ) -> int:
+    ) -> RankRangeResult:
         with game.operations.track(
             "手动缓存榜单",
             f"{spec.title} 第 {command.start_rank}-{command.end_rank}名",
             source="手动缓存榜单",
         ):
-            result = await self._rank.fetch_visible_range_result(
+            return await self._rank.fetch_visible_range_result(
                 game,
                 rank_key=command.rank_key,
                 key=spec.key,
@@ -277,4 +287,3 @@ class RankAdminService:
                 start_rank=command.start_rank,
                 count=request_count,
             )
-        return len(result.items)

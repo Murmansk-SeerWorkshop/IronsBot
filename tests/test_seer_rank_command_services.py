@@ -21,7 +21,11 @@ from ironsbot.services.seer.rank_list_models import (
     RankPlayerCommand,
     RankScoreCommand,
 )
-from ironsbot.services.seer.rank_models import RankLookupResult
+from ironsbot.services.seer.rank_models import (
+    RankLookupResult,
+    RankPageWrite,
+    RankRangeResult,
+)
 from ironsbot.services.seer.rank_pagination import RankPageConflictError
 from ironsbot.services.seer.rank_player_query import RankPlayerQueryResult
 from ironsbot.services.seer.rank_queries import (
@@ -474,7 +478,11 @@ async def test_rank_batch_reports_progress_before_starting_headless_request() ->
             *_args: object, **kwargs: object
         ) -> object:
             events.append(f"fetch:{kwargs['count']}")
-            return SimpleNamespace(items=[object()] * 20)
+            return RankRangeResult(
+                items=[object()] * 20,
+                fetched_at=1.0,
+                page_writes={(0, 99): RankPageWrite.SAVED},
+            )
 
     class Operations:
         @staticmethod
@@ -490,7 +498,7 @@ async def test_rank_batch_reports_progress_before_starting_headless_request() ->
 
     class Requests:
         @staticmethod
-        async def run(operation: Any, **_kwargs: object) -> int:
+        async def run(operation: Any, **_kwargs: object) -> RankRangeResult:
             events.append("request")
             return await operation()
 

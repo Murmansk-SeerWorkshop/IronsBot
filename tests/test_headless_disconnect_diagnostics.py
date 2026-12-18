@@ -236,7 +236,7 @@ def test_rank_page_refresh_enters_backoff_after_connection_failure(
 
         rank = cast(
             "RankService",
-            type("FailingRank", (), {"fetch_range": fail_fetch})(),
+            type("FailingRank", (), {"fetch_range_result": fail_fetch})(),
         )
         service = rank_page_refresh.RankPageRefreshService(
             RankPageRefreshConfig(
