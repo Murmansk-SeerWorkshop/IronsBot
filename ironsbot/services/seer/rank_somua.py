@@ -50,14 +50,14 @@ async def fetch_somua_rank(
             cached is not None
             and cached.rank_index + 1 == result.rank
             and cached.score == result.score
-            and cached.common_somua is not None
         ):
-            result.common_somua = cached.common_somua
-            result.common_fetched_at = cached.fetched_at
-            return result
-        if cached is not None and cached.somua_legacy:
-            result.common_failure = "旧版榜单未提供常用苏摩"
-            return result
+            if cached.common_somua is not None:
+                result.common_somua = cached.common_somua
+                result.common_fetched_at = cached.fetched_at
+                return result
+            if cached.somua_legacy:
+                result.common_failure = "旧版榜单未提供常用苏摩"
+                return result
         if anchor_only:
             result.common_failure = "缓存未提供常用苏摩，当前查询额度不允许补查"
             return result
