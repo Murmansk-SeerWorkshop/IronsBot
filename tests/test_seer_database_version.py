@@ -525,6 +525,8 @@ def test_seer_database_ignores_runtime_schema_number(
         ("skin_ticket_rule", "source"),
         ("skin_ticket_rule", "source_text"),
         ("soulmark_icon", None),
+        ("pet_special_effect", None),
+        ("pet_special_effect", "display_in_pet_info"),
         ("pet_special_effect_source", "source_detail"),
         ("soulmark_icon", "icon_png"),
         ("pet_soulmark_display_addition", "tags_json"),
@@ -641,6 +643,78 @@ def test_seer_database_rejects_invalid_publication_metadata(
     assert data.render_asset_snapshot() is original_snapshot
     databases.close()
     engine.dispose()
+
+
+@pytest.mark.parametrize("affinity", ["INTEGER", "REAL", "TEXT"])
+def test_invalid_effect_visibility_keeps_active_release(
+    tmp_path: Path, affinity: str
+) -> None:
+    from ironsbot.integrations.seer_data.release_contract import _schema_fingerprint
+
+    databases = DatabaseManager()
+    data = SeerDatabase(databases, merge_connected_mintmarks=True)
+    try:
+        for flag in (1, 2):
+            source = tmp_path / f"candidate-{flag}.sqlite"
+            engine, _ = _create_release(source, ("pet_info",))
+            try:
+                with engine.begin() as connection:
+                    if flag != 1 and affinity != "INTEGER":
+                        connection.execute(
+                            text(
+                                "ALTER TABLE pet_special_effect "
+                                "DROP COLUMN display_in_pet_info"
+                            )
+                        )
+                        connection.execute(
+                            text(
+                                "ALTER TABLE pet_special_effect "
+                                f"ADD COLUMN display_in_pet_info {affinity} "
+                                "NOT NULL DEFAULT 1"
+                            )
+                        )
+                        tables = json.loads(
+                            connection.execute(
+                                text(
+                                    "SELECT value FROM seerapi_metadata "
+                                    "WHERE key='seerapi_schema_tables'"
+                                )
+                            ).scalar_one()
+                        )
+                        connection.execute(
+                            text(
+                                "UPDATE seerapi_metadata SET value=:value "
+                                "WHERE key='seerapi_schema_fingerprint'"
+                            ),
+                            {"value": _schema_fingerprint(connection, tuple(tables))},
+                        )
+                    connection.execute(
+                        text(
+                            "INSERT INTO pet_special_effect "
+                            "(pet_id,effect_key,name,sort_kind,primary_rule,updated_at,"
+                            "display_in_pet_info) VALUES "
+                            "(1,'test','test','test','test',CURRENT_TIMESTAMP,:flag)"
+                        ),
+                        {"flag": flag if affinity == "INTEGER" else 1},
+                    )
+            finally:
+                engine.dispose()
+        databases.load_from_file("seerapi", str(tmp_path / "candidate-1.sqlite"))
+        snapshot = data.render_asset_snapshot()
+        assert snapshot is not None
+        with pytest.raises(SeerApiReleaseContractError, match="display_in_pet_info"):
+            databases.load_from_file("seerapi", str(tmp_path / "candidate-2.sqlite"))
+        assert data.render_asset_snapshot() is snapshot
+        with databases.session("seerapi") as session:
+            assert session is not None
+            assert (
+                session.execute(
+                    text("SELECT display_in_pet_info FROM pet_special_effect")
+                ).scalar_one()
+                == 1
+            )
+    finally:
+        databases.close()
 
 
 def test_seer_database_rejects_a_declared_table_removed_from_release(
