@@ -25,6 +25,7 @@ from ironsbot.services.seer.rank_page_refresh_models import (
 from ironsbot.services.seer.rank_page_refresh_selection import (
     preview_rank_page_refresh_targets,
 )
+from ironsbot.services.seer.rank_refresh_guard import RankRefreshPausedError
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -157,10 +158,10 @@ class RankPageRefreshService:
             slot_at: float,
         ) -> None:
             nonlocal attempted, connection_failures
-            await self._wait_for_slot(slot_at)
-            if stopped.is_set():
-                return
+            await self._wait_for_slot(slot_at, stopped)
             async with active_refreshes:
+                if stopped.is_set():
+                    return
                 try:
                     worker_id = await self._refresh_target(
                         game,
@@ -168,6 +169,10 @@ class RankPageRefreshService:
                         background=background,
                         actor=actor,
                     )
+                except RankRefreshPausedError:
+                    stopped.set()
+                    logger.info("rank page cache auto refresh stopped: maintenance")
+                    return
                 except Exception as error:  # noqa: BLE001
                     connection_error = _is_rank_page_refresh_connection_error(error)
                     async with result_lock:
@@ -317,7 +322,10 @@ class RankPageRefreshService:
         return random.randint(minimum, self.config.pages_per_run)  # nosec B311
 
     @staticmethod
-    async def _wait_for_slot(slot_at: float) -> None:
+    async def _wait_for_slot(slot_at: float, stopped: asyncio.Event) -> None:
         delay = slot_at - time.monotonic()
-        if delay > 0:
-            await asyncio.sleep(delay)
+        if delay > 0 and not stopped.is_set():
+            try:
+                await asyncio.wait_for(stopped.wait(), timeout=delay)
+            except asyncio.TimeoutError:
+                return

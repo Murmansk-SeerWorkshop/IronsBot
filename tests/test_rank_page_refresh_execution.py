@@ -15,13 +15,14 @@ from ironsbot.services.seer.rank_list_models import GlobalRankSpec
 from ironsbot.services.seer.rank_models import RankPageWrite, RankRangeResult
 from ironsbot.services.seer.rank_page_refresh import RankPageRefreshService
 from ironsbot.services.seer.rank_page_refresh_models import RankPageRefreshTarget
+from ironsbot.services.seer.rank_refresh_guard import background_game
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from pytest import LogCaptureFixture, MonkeyPatch
 
-    from ironsbot.services.operations.headless import HeadlessGame
+    from ironsbot.services.operations.headless import HeadlessGame, HeadlessService
     from ironsbot.services.seer.rank import RankService
 
 
@@ -132,6 +133,32 @@ def _service(
 
 
 @pytest.mark.asyncio
+async def test_maintenance_stops_queued_pages_and_next_run_recovers(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    gate = asyncio.Event()
+    maintenance = asyncio.Event()
+    rank = _Rank({0: gate})
+    service = _service(_targets(3), rank, monkeypatch)
+    headless = SimpleNamespace(
+        maintenance_active=maintenance.is_set, get_game=_games(1)
+    )
+    acquire = background_game(cast("HeadlessService", headless))
+    task = asyncio.create_task(service.refresh(acquire, background=True))
+    await _wait_for_event_count(rank.events, 1)
+    maintenance.set()
+    gate.set()
+    result = await task
+    assert rank.events == [(10000, 0)]
+    assert result.failed == 0
+    assert service.backoff_remaining() == 0
+
+    maintenance.clear()
+    resumed = await service.refresh(acquire, background=True)
+    assert resumed.success == BACKGROUND_TARGET_COUNT
+
+
+@pytest.mark.asyncio
 async def test_refresh_chooses_total_page_budget_before_target_selection(
     monkeypatch: MonkeyPatch,
 ) -> None:
@@ -229,7 +256,7 @@ async def test_scheduled_background_refresh_spreads_page_slots_across_interval(
     )
     slots: list[float] = []
 
-    async def record_slot(slot_at: float) -> None:
+    async def record_slot(slot_at: float, _stopped: asyncio.Event) -> None:
         slots.append(slot_at)
 
     monkeypatch.setattr(

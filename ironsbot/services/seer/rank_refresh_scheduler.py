@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from ironsbot.core.platform import reference_digest
 from ironsbot.core.time import TZ_CN, scheduled_clock_time, second_of_day
 from ironsbot.services.operations.scheduler import JobRegistry
+from ironsbot.services.seer.rank_refresh_guard import background_game
 
 if TYPE_CHECKING:
     from ironsbot.services.operations.headless import HeadlessService
@@ -41,10 +42,10 @@ async def _scheduled_local_rank_refresh(
     service: LocalRankService,
 ) -> None:
     config = service.config
-    if not config.auto_refresh:
+    if not config.auto_refresh or headless.maintenance_active():
         return
 
-    result = await service.refresh(headless.get_game, background=True)
+    result = await service.refresh(background_game(headless), background=True)
     logger.info(
         "local rank cache auto refresh finished: "
         f"total={result.total}, "
@@ -74,7 +75,7 @@ async def _scheduled_rank_page_refresh(
     service: RankPageRefreshService,
 ) -> None:
     config = service.config
-    if not config.enabled:
+    if not config.enabled or headless.maintenance_active():
         return
     if not _is_rank_page_refresh_active(config):
         logger.info("rank page cache auto refresh skipped: outside active window")
@@ -86,7 +87,7 @@ async def _scheduled_rank_page_refresh(
         return
 
     result = await service.refresh(
-        headless.get_game,
+        background_game(headless),
         background=True,
         max_parallelism=parallelism,
     )
@@ -121,6 +122,7 @@ def register_rank_page_refresh_jobs(
             "cron",
             args=[headless, service],
             minute=minute_pattern,
+            second=config.interval_offset_seconds,
             jitter=config.schedule_jitter_seconds,
             job_id="rank_page_refresh_interval",
         )
