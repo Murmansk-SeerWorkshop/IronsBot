@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from ironsbot.config.models.seer import RankQueryConfig
+from ironsbot.core.rank_lookup_context import rank_page_policy
 from ironsbot.services.seer.rank_list_models import GlobalRankSpec
 from ironsbot.services.seer.rank_list_score_messages import (
     format_global_rank_score_message,
@@ -32,6 +33,7 @@ from ironsbot.services.seer.rank_score_segments import (
     RankScoreSegmentDependencies,
     fetch_rank_score_segment,
 )
+from ironsbot.services.seer.rank_visibility import RankVisibility
 
 SMALL_LIMIT = 10
 PROBE_LIMIT = 32
@@ -473,6 +475,70 @@ def test_score_search_limits_respect_config_bounds() -> None:
     assert score_search_probe_limit(config, SMALL_LIMIT) == SMALL_LIMIT
     assert score_search_probe_limit(config, 100) == PROBE_LIMIT
     assert score_search_tie_page_limit(config) == TIE_PAGE_LIMIT
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("budget", "sample", "expected", "partial"),
+    [
+        (1, 8, [0], True),
+        (2, 8, [0, 40], True),
+        (2, None, [0, 40], True),
+        (4, 8, [0, 10, 30, 40], False),
+    ],
+)
+async def test_tie_page_budget_preserves_edges(
+    budget: int, sample: int | None, expected: list[int], *, partial: bool
+) -> None:
+    first, last = 9, 40
+    scores = [200] * first + [150] * (last - first + 1) + [100] * 9
+    pages: list[int] = []
+
+    async def page(
+        *_args: object, start: int, end: int, **_kwargs: object
+    ) -> RankPageResult:
+        policy = rank_page_policy.get()
+        if policy and policy.phase == "score_tie":
+            pages.append(start)
+        return RankPageResult(
+            [RankEntry(i + 1, "player", scores[i]) for i in range(start, end + 1)],
+            OBSERVED_AT,
+        )
+
+    result = await fetch_rank_score_segment(
+        None,
+        key=17,
+        sub_key=0,
+        title="rank",
+        score_name="score",
+        target_score=150,
+        sample_limit=sample,
+        deps=RankScoreSegmentDependencies(
+            score_search_limit=lambda _: len(scores),
+            rank_page_size=lambda: 10,
+            rank_page_start=lambda i: i // 10 * 10,
+            cached_score_candidate_page_starts=lambda **_: [],
+            fetch_cached_candidates=AsyncMock(return_value=None),
+            score_search_probe_limit=lambda _: PROBE_LIMIT,
+            score_search_tie_page_limit=lambda: budget,
+            fetch_rank_page_result=page,
+            score_miss_proof_from_page=lambda **_: None,
+        ),
+    )
+    assert pages == expected
+    assert result.truncated is partial
+    if sample is None:
+        RankVisibility.build(None, [1]).apply_score_result(result)
+        assert result.end_rank is None
+    assert result.items[0].rank_index == first
+    assert result.items[-1].rank_index == (first if budget == 1 else last)
+    message = format_global_rank_score_message(
+        GlobalRankSpec("rank", key=17, sub_key=0, unit="score"),
+        result,
+        timestamp="source-time",
+    )
+    assert ("结果不完整" in message) is partial
+    assert ("共 32 人" in message) is not partial
 
 
 @pytest.mark.asyncio
