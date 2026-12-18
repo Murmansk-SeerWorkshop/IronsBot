@@ -1,11 +1,44 @@
 from typing import Any, cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from zoneinfo import ZoneInfo
 
 import pytest
 
+from ironsbot.app import operations_composition
 from ironsbot.config.models.operations import RestartConfig
+from ironsbot.config.models.settings import Settings
+from ironsbot.integrations.db_registry import DatabaseManager
 from ironsbot.services.operations import scheduled_restart as scheduled_restart_runtime
+from tests.helpers.runtime import build_test_runtime
+
+
+@pytest.mark.asyncio
+async def test_disabled_startup_check_keeps_scheduled_maintenance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = Settings()
+    settings.operations.docker_update.check_on_startup = False
+    settings.operations.restart = RestartConfig(enabled=True, times="03:00")
+    runtime = build_test_runtime()
+    update = AsyncMock()
+    update.prepare_update_and_restart.return_value = ("checked", "none")
+    restart = AsyncMock()
+    monkeypatch.setattr(
+        operations_composition, "DockerUpdateService", Mock(return_value=update)
+    )
+    monkeypatch.setattr(operations_composition, "terminate_bot_process", restart)
+    databases = DatabaseManager()
+    try:
+        components = operations_composition.build_operations_components(
+            settings, databases, Mock(), runtime.tasks, runtime.admin_notices, Mock()
+        )
+        assert components.scheduled_restart.restart_times
+        await components.scheduled_restart.restart_process()
+        update.prepare_update_and_restart.assert_awaited_once_with()
+        update.execute_restart.assert_awaited_once_with("none")
+        restart.assert_not_awaited()
+    finally:
+        databases.close()
 
 
 class FakeJob:
