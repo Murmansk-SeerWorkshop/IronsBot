@@ -1,6 +1,12 @@
 from typing import Any
 
-from ironsbot.services.activity.repository import ActivityRepository
+import pytest
+from sqlalchemy.exc import OperationalError
+
+from ironsbot.services.activity.repository import (
+    ActivityDataUnavailableError,
+    ActivityRepository,
+)
 
 
 class FakeResult:
@@ -68,32 +74,23 @@ def test_load_activity_rows_allows_hidden_rows_when_requested() -> None:
         rows=[],
     )
 
-    _load(
-        session,
-        only_shown=False,
-    )
+    assert _load(session, only_shown=False) == []
 
     assert "COALESCE(is_show, 0) != 0" not in session.queries[-1]
     assert "start_time" not in session.queries[-1]
 
 
-def test_load_activity_rows_returns_empty_for_missing_session() -> None:
-    assert (
-        _load(
-            None,
-            only_shown=True,
-        )
-        == []
-    )
+@pytest.mark.parametrize("columns", [None, [], ["id", "name"]])
+def test_unavailable_catalog_is_not_empty(columns: list[str] | None) -> None:
+    session = None if columns is None else FakeSession(columns=columns, rows=[])
+    with pytest.raises(ActivityDataUnavailableError):
+        _load(session, only_shown=True)
 
 
-def test_load_activity_rows_returns_empty_for_invalid_schema() -> None:
-    session = FakeSession(columns=["id", "name"], rows=[])
+def test_failed_activity_query_is_not_empty() -> None:
+    class BrokenSession(FakeSession):
+        def execute(self, statement: Any) -> FakeResult:
+            raise OperationalError(str(statement), {}, RuntimeError())
 
-    assert (
-        _load(
-            session,
-            only_shown=True,
-        )
-        == []
-    )
+    with pytest.raises(ActivityDataUnavailableError, match="query failed"):
+        _load(BrokenSession(columns=[], rows=[]), only_shown=True)

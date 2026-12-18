@@ -10,12 +10,15 @@ from ironsbot.services.activity.delivery import (
     ActivityReminderTargets,
 )
 from ironsbot.services.activity.models import ActivityInfoCache
+from ironsbot.services.activity.repository import ActivityDataUnavailableError
+from ironsbot.services.activity.scheduler import REMINDER_JOB_ID_PREFIX
 from ironsbot.services.activity.service import (
     EMPTY_NEW_ACTIVITY_MESSAGE,
     EMPTY_SOON_ENDING_ACTIVITY_MESSAGE,
     NEW_ACTIVITY_SNAPSHOT_UNAVAILABLE_MESSAGE,
     ActivityService,
 )
+from tests.test_activity_scheduler_service import FakeScheduler
 
 LOCAL_TZ = ZoneInfo("Asia/Shanghai")
 
@@ -163,3 +166,25 @@ def test_newly_added_activity_message_handles_empty_difference() -> None:
     assert (
         asyncio.run(service.build_newly_added_message()) == EMPTY_NEW_ACTIVITY_MESSAGE
     )
+
+
+def test_only_successful_empty_scan_clears_old_reminders() -> None:
+    available = False
+
+    def load_rows() -> list[Mapping[str, Any]]:
+        if not available:
+            raise ActivityDataUnavailableError
+        return []
+
+    service = _service([], now=dt(11), load_rows=load_rows)
+    scheduler = FakeScheduler()
+    service.register_jobs(scheduler)
+    scans = scheduler.get_jobs()
+    scheduler.jobs.append({"id": f"{REMINDER_JOB_ID_PREFIX}1h_123"})
+    previous = scheduler.get_jobs()
+    asyncio.run(service.schedule_reminders(scheduler))
+    assert scheduler.get_jobs() == previous
+
+    available = True
+    asyncio.run(service.schedule_reminders(scheduler))
+    assert scheduler.get_jobs() == scans
