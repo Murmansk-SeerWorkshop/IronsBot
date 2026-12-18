@@ -3,17 +3,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from random import choice
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING
 
 from ironsbot.core.help import DIRECT_COMMAND_HELP_HINT_TEXT
 from ironsbot.core.outbound import OutboundMessage, address_message_to
 from ironsbot.services.messaging.rate_limits import SlidingWindowRateLimiter
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable
+    from collections.abc import Awaitable, Callable, Mapping
 
     from ironsbot.config.models.features import HelpConfig
     from ironsbot.core.command_catalog import CommandContext
@@ -21,22 +19,12 @@ if TYPE_CHECKING:
     from ironsbot.core.platform import ActorRef, ConversationRef
 
 
-class CommandHintCandidate(Protocol):
-    def poke_text(self) -> str: ...
-
-
-CommandHintCandidates = Callable[
-    ["CommandContext", tuple[str, ...]], Sequence[CommandHintCandidate]
-]
-
-
 @dataclass(slots=True)
 class PokeReplyService:
     config: HelpConfig
     user_replies: Mapping[ActorRef, str] = field(default_factory=dict)
     group_replies: Mapping[ConversationRef, str] = field(default_factory=dict)
-    candidates: CommandHintCandidates | None = None
-    chooser: Callable[[Sequence[CommandHintCandidate]], CommandHintCandidate] = choice
+    recommend: Callable[[CommandContext], str | None] | None = None
     limiter: SlidingWindowRateLimiter = field(default_factory=SlidingWindowRateLimiter)
 
     def get_configured_reply(self, context: CommandContext) -> str | None:
@@ -45,12 +33,7 @@ class PokeReplyService:
         )
 
     def get_default_reply(self, context: CommandContext) -> str | None:
-        if self.candidates is None:
-            return None
-        candidates = self.candidates(context, tuple(self.config.ignored_plugins))
-        if not candidates:
-            return None
-        return f"{self.chooser(candidates).poke_text()}\n发送“帮助”可查看全部指令。"
+        return self.recommend(context) if self.recommend is not None else None
 
     def can_send(
         self, conversation: ConversationRef, *, now: float | None = None

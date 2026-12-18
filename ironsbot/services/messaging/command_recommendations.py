@@ -61,11 +61,14 @@ class CommandRecommendationService:
         )
 
     def reply(self, context: CommandContext) -> str:
+        return self.recommend(context) or DIRECT_COMMAND_HELP_HINT_TEXT
+
+    def recommend(self, context: CommandContext) -> str | None:
         candidates = self.catalog.poke_candidates_for_context(
             context, self.features, ignored_plugins=self.config.ignored_plugins
         )
         if not candidates:
-            return DIRECT_COMMAND_HELP_HINT_TEXT
+            return None
         now = datetime.now(timezone.utc)
         selected = random.choices(  # nosec B311 - presentation selection only
             candidates, weights=[self.weight(item.id, now) for item in candidates], k=1
