@@ -466,6 +466,8 @@ def load_settings(
             env=values,
         )
     _inject_ai_provider_credentials(data, env=values)
+    if port := values.get("IRONSBOT_PORT", "").strip():
+        _set_environment_override(data, path=("bot", "port"), value=port)
     _inject_onebot_deployment_settings(data, env=values)
     _inject_qq_official_credentials(data, env=values)
     _inject_player_account_passwords(data, env=values)
