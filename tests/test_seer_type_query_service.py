@@ -264,6 +264,7 @@ async def test_query_cache_skips_all_reads_and_is_publication_bound(
             _repository(data),
             render,
             cache.bind(captured, lambda _category: allowed),
+            captured,
         )
 
     service = TypeQueryService(session)
@@ -281,6 +282,10 @@ async def test_query_cache_skips_all_reads_and_is_publication_bound(
     assert second == first
     assert data.queries == queries * (1 if allowed else 2)
     assert calls == ["first"] * (1 if allowed else 2)
+    if allowed and mode == "search":
+        assert await service.search("草系") == first
+        assert await service.select(1) == first
+        assert calls == ["first"]
     version = "second"
     third = await request()
     assert third != first
@@ -327,7 +332,7 @@ async def test_custom_query_order_and_failed_render_do_not_poison_cache(
 
 
 @pytest.mark.asyncio
-async def test_missing_type_relations_render_neutral_multiplier_and_cache(
+async def test_missing_relation_is_not_cached_but_explicit_neutral_is(
     tmp_path: Path,
 ) -> None:
     data = FakeData()
@@ -350,9 +355,15 @@ async def test_missing_type_relations_render_neutral_multiplier_and_cache(
 
     @contextmanager
     def session() -> Iterator[TypeRenderSession]:
-        yield TypeRenderSession(_repository(data), render, cache)
+        yield TypeRenderSession(_repository(data), render, cache, "release")
 
     service = TypeQueryService(session)
+    for failed in (await service.search("草"), await service.select(1)):
+        assert failed.reply is not None and not failed.reply.complete
+        assert "属性克制数据不完整" in failed.reply.text
+        assert failed.reply.image is None
+    assert render_calls == 0
+    data.dataset = _dataset(target)
     result = await service.search("草")
 
     assert result.reply is not None
@@ -483,6 +494,7 @@ async def test_native_published_queries_cache_and_delivery(  # noqa: C901, PLR09
     )
     from ironsbot.services.seer.peak_modes import PeakType
     from ironsbot.services.seer.rank_models import RankEntry
+    from ironsbot.services.seer.render_assets import RenderAssetSession
 
     if kind == "player_lineup":
         if not (private_root := os.environ.get("IRONSBOT_PRIVATE_ROOT")):
@@ -558,7 +570,10 @@ async def test_native_published_queries_cache_and_delivery(  # noqa: C901, PLR09
                         PublishedTypeMatchupRepository(inputs.data),
                         partial(render_type_matchup, inputs.images, coordinator.render),
                         inputs.cache,
+                        inputs.version,
                     )
+                    assert isinstance(inputs.images, RenderAssetSession)
+                    assert inputs.images.complete, sorted(inputs.images.failures)
 
             @contextmanager
             def peak_session() -> Iterator[PeakRenderSession]:
@@ -613,6 +628,8 @@ async def test_native_published_queries_cache_and_delivery(  # noqa: C901, PLR09
                             coordinator.render,
                             3549,
                         )
+                        assert isinstance(inputs.images, RenderAssetSession)
+                        assert inputs.images.complete, sorted(inputs.images.failures)
                     return QueryReply(image=image)
                 if kind == "player_lineup":
                     from importlib import import_module

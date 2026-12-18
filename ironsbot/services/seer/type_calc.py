@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 from dataclasses import dataclass
 
 _SUPER_EFFECTIVE = 2
@@ -15,6 +16,11 @@ _CUSTOM_SEPARATOR_TRANSLATION = str.maketrans(
 _CUSTOM_TYPE_SPLIT_PATTERN = re.compile(r"[+,/|\s]+")
 
 RelationMap = dict[tuple[int, int], float]
+
+
+class MissingTypeRelationError(ValueError):
+    def __init__(self, source: int, target: int) -> None:
+        super().__init__(f"属性克制数据不完整（{source} → {target}），暂时无法计算。")
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,7 +102,25 @@ def build_type_matchup(
 
 
 def _lookup(table: RelationMap, atk_id: int, def_id: int) -> float:
-    return table.get((atk_id, def_id), 1.0)
+    try:
+        return table[atk_id, def_id]
+    except KeyError as error:
+        raise MissingTypeRelationError(atk_id, def_id) from error
+
+
+def duel_multipliers(
+    dataset: TypeMatchupDataset,
+    first: TypeCombinationSnapshot,
+    second: TypeCombinationSnapshot,
+) -> tuple[float, float]:
+    # Only the pet-flip game treats unspecified matchups as neutral.
+    table = defaultdict(
+        lambda: 1.0,
+        {(source, target): value for source, target, value in dataset.relations},
+    )
+    return _calc_multiplier(table, first, second), _calc_multiplier(
+        table, second, first
+    )
 
 
 def _calc_mixed(c1: float, c2: float) -> float:

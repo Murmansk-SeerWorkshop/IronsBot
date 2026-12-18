@@ -19,7 +19,7 @@ from ironsbot.services.seer.images import fetch_optional_image
 from ironsbot.services.seer.type_calc import (
     TypeCombinationSnapshot,
     TypeMatchupDataset,
-    build_type_matchup,
+    duel_multipliers,
 )
 
 if TYPE_CHECKING:
@@ -64,20 +64,7 @@ class PetFlipService:
                 "精灵数据库暂时没有足够的不同精灵，请稍后再试。"
             )
         first, second = pets
-        forward = next(
-            value
-            for target, value in build_type_matchup(
-                dataset, target=first.element
-            ).attack_table
-            if target.id == second.element.id
-        )
-        reverse = next(
-            value
-            for target, value in build_type_matchup(
-                dataset, target=second.element
-            ).attack_table
-            if target.id == first.element.id
-        )
+        forward, reverse = duel_multipliers(dataset, first.element, second.element)
         winner = 0 if (forward, first.id) > (reverse, second.id) else 1
         avatars = await asyncio.gather(
             *(

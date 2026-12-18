@@ -148,6 +148,7 @@ _CNB_FALLBACK_PATHS: dict[ImageKind, tuple[str, str, str]] = {
 }
 _LOGGER = logging.getLogger(__name__)
 _PET_INFO_SOURCE_TIMEOUT_SECONDS = 10.0
+_ICON_REQUEST_TIMEOUT_SECONDS = 10.0
 _PET_INFO_BLOB_HEDGE_SECONDS = 0.3
 _PET_INFO_BLOB_TIMEOUT_SECONDS = 25.0
 _PET_INFO_BLOB_MAX_BYTES = 12 * 1024 * 1024
@@ -244,11 +245,17 @@ class HttpSeerImageSource:
         bounded: bool,
         blob: str | None,
     ) -> bytes:
+        # Charts and pools already fetch many small images in parallel batches.
+        bulk_icon = kind in {"element_type", "pet_head"}
         timeout = _PET_INFO_SOURCE_TIMEOUT_SECONDS if bounded else None
+        read = partial(
+            self._read_url,
+            request_timeout=_ICON_REQUEST_TIMEOUT_SECONDS if bulk_icon else None,
+        )
         routes = [
             Route(
                 "github-raw",
-                partial(self._read_url, "github-raw", urls[0], blob, timeout),
+                partial(read, "github-raw", urls[0], blob, timeout),
             )
         ]
         if self._official and (snapshot.package_version or official_texture(kind, key)):
@@ -264,9 +271,7 @@ class HttpSeerImageSource:
                 if url.startswith(_PINNED_ASSET_ROOTS[0].split("{")[0])
                 else "jsdelivr"
             )
-            routes.append(
-                Route(label, partial(self._read_url, label, url, blob, timeout))
-            )
+            routes.append(Route(label, partial(read, label, url, blob, timeout)))
         if bounded and cnb_url and blob and re.fullmatch(r"[0-9a-f]{40}", blob):
             routes.extend(
                 [
@@ -309,7 +314,12 @@ class HttpSeerImageSource:
                         ),
                     )
                 )
-        return await race(routes, self._health, second=_PET_INFO_BLOB_HEDGE_SECONDS)
+        return await race(
+            routes,
+            self._health,
+            second=_PET_INFO_BLOB_HEDGE_SECONDS,
+            hedge=not bulk_icon,
+        )
 
     async def _read_official(
         self,
@@ -385,12 +395,16 @@ class HttpSeerImageSource:
         url: str,
         digest: str | None,
         timeout: float | None,
+        *,
+        request_timeout: float | None = None,
     ) -> bytes:
         try:
             with asset_attempt(label):
                 async with asyncio.timeout(timeout):
                     with render_step("素材请求"):
-                        data = await self._get(self._clients.cache, url)
+                        data = await self._get(
+                            self._clients.cache, url, request_timeout
+                        )
                 asset_stage("校验与解码")
                 with render_step("素材校验与解码"):
                     validate_image_data(data)
@@ -638,8 +652,9 @@ class HttpSeerImageSource:
         self,
         client: AsyncClient,
         url: str,
+        request_timeout: float | None = None,
     ) -> bytes:
-        async with self._network:
+        async with self._network, asyncio.timeout(request_timeout):
             response = await client.get(url)
         response.raise_for_status()
         return response.content

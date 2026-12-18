@@ -346,6 +346,7 @@ def build_seer_components(  # noqa: PLR0913, PLR0915 - explicit composition boun
                     fallback=type_matchup_text,
                 ),
                 inputs.cache,
+                inputs.version,
             )
 
     @contextmanager
