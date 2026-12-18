@@ -33,6 +33,60 @@ _OLD_PLAYER_ID = 90001
 _NEW_PLAYER_ID = 90002
 
 
+@pytest.mark.parametrize("conflict", [False, True])
+def test_marked_member_owners_across_groups(tmp_path: Path, *, conflict: bool) -> None:
+    migrate_platform_state_identities(data_root=tmp_path, apply=True)
+    paths = migration.platform_state_paths(tmp_path)
+    old = '["qq_official","app","member","id","group-a"]'
+    new = '["app","id"]'
+    actor = ActorRef(Platform.QQ_OFFICIAL, "id", "member", "group-b", "app")
+    assert default_actor_principal(actor).id == new
+    assert actor.scope_id == "group-b"
+    with closing(sqlite3.connect(paths.qq_state)) as db, db:
+        insert = (
+            "INSERT INTO player_bindings "
+            "(principal_kind,principal_id,player_id,created_at,updated_at) "
+            "VALUES ('official_endpoint',?,?,'a','a')"
+        )
+        db.execute(insert, (old, _OLD_PLAYER_ID))
+        if conflict:
+            db.execute(insert, (new, _NEW_PLAYER_ID))
+    before = [p.read_bytes() for p in paths.targets]
+    if conflict:
+        for apply in (False, True):
+            with pytest.raises(PlatformStateMigrationError, match="collision"):
+                migrate_platform_state_identities(data_root=tmp_path, apply=apply)
+        assert [p.read_bytes() for p in paths.targets] == before
+        return
+    assert not migrate_platform_state_identities(data_root=tmp_path).already_migrated
+    assert [p.read_bytes() for p in paths.targets] == before
+    applied = migrate_platform_state_identities(data_root=tmp_path, apply=True)
+    assert applied.applied and applied.backup_path is not None
+    with closing(sqlite3.connect(paths.qq_state)) as db:
+        assert db.execute(
+            "SELECT principal_id,player_id FROM player_bindings"
+        ).fetchall() == [(new, _OLD_PLAYER_ID)]
+    assert migrate_platform_state_identities(data_root=tmp_path).already_migrated
+
+
+def test_memory_only_upgrade_preserves_delivery_scope(tmp_path: Path) -> None:
+    migrate_platform_state_identities(data_root=tmp_path, apply=True)
+    path = migration.platform_state_paths(tmp_path).ai_memory
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute(
+            "INSERT INTO messages VALUES (NULL,'official_endpoint',?,'session',"
+            "'qq_official','app','group','original','user','test',1)",
+            ('["qq_official","app","member","id","original"]',),
+        )
+    assert not migrate_platform_state_identities(data_root=tmp_path).already_migrated
+    assert migrate_platform_state_identities(data_root=tmp_path, apply=True).applied
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute(
+            "SELECT principal_id,conversation_id,content FROM messages"
+        ).fetchall() == [('["app","id"]', "original", "test")]
+    assert migrate_platform_state_identities(data_root=tmp_path).already_migrated
+
+
 class SimulatedInterruptionError(RuntimeError):
     """Raised by the migration test to emulate an interrupted build."""
 

@@ -479,7 +479,12 @@ def default_actor_principal(actor: ActorRef) -> ActorPrincipal:
 
     if actor.platform is Platform.ONEBOT:
         return ActorPrincipal("qq", actor.id)
-    return ActorPrincipal("official_endpoint", _actor_endpoint_id(actor))
+    endpoint_id = (
+        _official_endpoint_id(_official_endpoint(actor))
+        if actor.account_id is not None
+        else _actor_endpoint_id(actor)
+    )
+    return ActorPrincipal("official_endpoint", endpoint_id)
 
 
 def default_conversation_principal(

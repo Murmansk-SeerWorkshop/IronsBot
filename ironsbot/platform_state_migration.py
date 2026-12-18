@@ -29,6 +29,7 @@ from ironsbot.integrations.storage.platform_state_schema import (
     create_ai_memory_schema,
     create_qq_state_schema,
     create_runtime_state_schema,
+    normalize_official_owners,
     source_table_counts,
     table_exists,
 )
@@ -250,10 +251,21 @@ def migrate_platform_state_identities(  # noqa: PLR0913
     try:
         if _is_migrated(paths.qq_state):
             _upgrade_marked_preferences(paths.qq_state, temporary[0], expected)
-            changes = (
-                SqliteBundleChange(
-                    paths.qq_state, temporary[0], backup.files[paths.qq_state]
-                ),
+            copy_sqlite_bundle(paths.ai_memory, temporary[2])
+            with closing(open_sqlite_connection(temporary[2])) as memory, memory:
+                memory_changed = normalize_official_owners(memory, AI_IDENTITY_TABLES)
+                if _connection_counts(memory, AI_IDENTITY_TABLES) != {
+                    "messages": expected["messages"]
+                }:
+                    raise PlatformStateMigrationError.integrity_failed(temporary[2])
+            _prepare_target(temporary[2])
+            changes = tuple(
+                SqliteBundleChange(source, target, backup.files[source])
+                for source, target in (
+                    (paths.qq_state, temporary[0]),
+                    (paths.ai_memory, temporary[2]),
+                )
+                if source != paths.ai_memory or memory_changed
             )
         else:
             _build_targets(
@@ -291,14 +303,22 @@ def _preflight(
                 raise PlatformStateMigrationError(message)
             with closing(_read(paths.qq_state)) as source:
                 validate_preference_schema(source)
-                if version == PREFERENCE_VERSION:
-                    return True, counts
                 with closing(open_memory_sqlite_connection()) as preview:
                     source.backup(preview)
+                    changed = normalize_official_owners(preview, QQ_IDENTITY_TABLES)
                     counts["bili_push_category_preferences"] += _finish_preferences(
                         paths.qq_state, preview
                     )
-            return False, counts
+            with (
+                closing(_read(paths.ai_memory)) as source,
+                closing(open_memory_sqlite_connection()) as preview,
+            ):
+                source.backup(preview)
+                memory_changed = normalize_official_owners(preview, AI_IDENTITY_TABLES)
+            return (
+                version == PREFERENCE_VERSION and not changed and not memory_changed,
+                counts,
+            )
         if any(migrated):
             raise PlatformStateMigrationError.partial_target()
 
@@ -308,8 +328,13 @@ def _preflight(
             expected,
             qq_official_account_id=qq_official_account_id,
         )
-    except SqliteMigrationError as error:
+    except (SqliteMigrationError, PlatformStateDataError) as error:
         raise PlatformStateMigrationError(str(error)) from error
+    except sqlite3.IntegrityError as error:
+        message = (
+            "Official principal collision; resolve conflicting records before migration"
+        )
+        raise PlatformStateMigrationError(message) from error
     except sqlite3.Error as error:
         raise PlatformStateMigrationError.unreadable_source(
             source_root,
@@ -382,6 +407,7 @@ def _upgrade_marked_preferences(
     copy_sqlite_bundle(source, temporary)
     with closing(open_sqlite_connection(temporary)) as connection, connection:
         connection.execute("BEGIN IMMEDIATE")
+        normalize_official_owners(connection, QQ_IDENTITY_TABLES)
         _finish_preferences(source, connection)
         connection.execute(
             "UPDATE ironsbot_schema_migrations SET version=?, updated_at=? "
@@ -468,6 +494,7 @@ def _build_connections(
         _QQ_IDENTITY_NAMESPACES,
         optional_namespaces=_QQ_PASSTHROUGH_NAMESPACES,
     )
+    normalize_official_owners(qq_state, QQ_IDENTITY_TABLES)
     _mark_migrated(qq_state)
 
     _create_meta(runtime_state)
@@ -508,6 +535,7 @@ def _build_connections(
         _AI_NAMESPACES,
         _AI_IDENTITY_NAMESPACES,
     )
+    normalize_official_owners(ai_memory, AI_IDENTITY_TABLES)
     _mark_migrated(ai_memory)
 
 
