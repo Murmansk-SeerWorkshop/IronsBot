@@ -27,9 +27,11 @@ from ironsbot.services.seer.team import (
     SeerTeamQueryService,
     TeamBossActivityStatus,
     TeamQueryActor,
+    TeamQueryReply,
     format_team_info,
 )
 from ironsbot.services.seer.team_commands import build_team_query_operation
+from ironsbot.services.team.resource_subscriptions import TeamSubscriptionOffer
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -132,12 +134,15 @@ class FakeHeadless:
 
 
 class FakeTeamResource:
+    def can_present_offer(self, _offer: TeamSubscriptionOffer) -> bool:
+        return True
+
     def __init__(self) -> None:
         self.offered = False
 
-    def offer_subscription(self, **_kwargs: object) -> str:
+    def offer_subscription(self, **_kwargs: object) -> TeamSubscriptionOffer:
         self.offered = True
-        return "订阅提示"
+        return TeamSubscriptionOffer(_group(), _actor(), TEAM_ID, "test", "订阅提示")
 
 
 def _service(
@@ -169,10 +174,12 @@ def test_team_service_parses_unique_ids_before_validation() -> None:
 async def test_team_service_queries_and_formats_enabled_sections() -> None:
     service, headless, resource = _service()
 
-    message = await service.query(
-        (TEAM_ID,),
-        TeamQueryActor(actor=_actor(), conversation=None, can_manage=False),
-    )
+    message = (
+        await service.query(
+            (TEAM_ID,),
+            TeamQueryActor(actor=_actor(), conversation=None, can_manage=False),
+        )
+    ).text
 
     assert "【战队信息：测试战队】" in message
     assert "战队ID：123456" in message
@@ -191,10 +198,12 @@ async def test_team_service_queries_and_formats_enabled_sections() -> None:
 async def test_player_team_query_reuses_team_detail_service() -> None:
     service, headless, _resource = _service()
 
-    message = await service.query_player_team(
-        148758762,
-        TeamQueryActor(actor=_actor(), conversation=None, can_manage=False),
-    )
+    message = (
+        await service.query_player_team(
+            148758762,
+            TeamQueryActor(actor=_actor(), conversation=None, can_manage=False),
+        )
+    ).text
 
     assert "【战队信息：测试战队】" in message
     assert "战队ID：123456" in message
@@ -294,10 +303,12 @@ def test_team_resource_format_does_not_include_active_query_details() -> None:
 async def test_team_service_rejects_more_than_three_ids_without_querying() -> None:
     service, headless, _resource = _service()
 
-    message = await service.query(
-        (123456, 234567, 345678, 456789),
-        TeamQueryActor(actor=_actor(), conversation=None, can_manage=False),
-    )
+    message = (
+        await service.query(
+            (123456, 234567, 345678, 456789),
+            TeamQueryActor(actor=_actor(), conversation=None, can_manage=False),
+        )
+    ).text
 
     assert "一次最多查询 3 个战队" in message
     assert not headless.available
@@ -307,12 +318,13 @@ async def test_team_service_rejects_more_than_three_ids_without_querying() -> No
 async def test_team_service_adds_subscription_prompt_for_group_manager() -> None:
     service, _headless, resource = _service()
 
-    message = await service.query(
+    result = await service.query(
         (TEAM_ID,),
         TeamQueryActor(actor=_actor(), conversation=_group(), can_manage=True),
     )
-
-    assert message.endswith("订阅提示")
+    assert "订阅提示" not in result.text
+    assert isinstance(result, TeamQueryReply)
+    assert result.offer is not None and result.offer.text == "订阅提示"
     assert resource.offered
 
 
@@ -324,14 +336,16 @@ async def test_team_disconnect_preserves_successful_results(
     service, headless, _ = _service()
     query = AsyncMock(side_effect=[TeamInfo(), error])
     monkeypatch.setattr(headless.game, "get_team_info", query)
-    message = await service.query(
+    result = await service.query(
         (TEAM_ID, 234567, 345678),
         TeamQueryActor(actor=_actor(), conversation=_group(), can_manage=True),
     )
+    message = result.text
     assert "战队ID：123456" in message
     assert "战队 234567 暂时查不了" in message
     assert "未继续查询的战队：345678" in message
-    assert message.endswith("订阅提示")
+    assert isinstance(result, TeamQueryReply)
+    assert result.offer is not None and result.offer.text == "订阅提示"
     assert query.await_count == len((TEAM_ID, 234567))
 
 
@@ -344,8 +358,7 @@ async def test_team_service_formats_timeout() -> None:
             (TEAM_ID,),
             TeamQueryActor(actor=_actor(), conversation=None, can_manage=False),
         )
-        == "❌ 战队 123456 查询超时，请稍后再试。"
-    )
+    ).text == "❌ 战队 123456 查询超时，请稍后再试。"
 
 
 @pytest.mark.asyncio
@@ -357,18 +370,19 @@ async def test_player_team_service_formats_timeout_as_player_query() -> None:
             148758762,
             TeamQueryActor(actor=_actor(), conversation=None, can_manage=False),
         )
-        == "米米号 148758762 的所属战队查询超时，请稍后再试。"
-    )
+    ).text == "米米号 148758762 的所属战队查询超时，请稍后再试。"
 
 
 @pytest.mark.asyncio
 async def test_team_service_rejects_invalid_id_before_io() -> None:
     service, headless, _resource = _service()
 
-    message = await service.query(
-        (1,),
-        TeamQueryActor(actor=_actor(), conversation=_group(), can_manage=True),
-    )
+    message = (
+        await service.query(
+            (1,),
+            TeamQueryActor(actor=_actor(), conversation=_group(), can_manage=True),
+        )
+    ).text
 
     assert "100000 ~ 2000000000" in message
     assert not headless.available
