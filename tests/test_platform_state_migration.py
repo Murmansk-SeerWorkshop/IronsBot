@@ -43,6 +43,83 @@ def _execute(path: Path, statements: tuple[str, ...]) -> None:
         connection.commit()
 
 
+@pytest.mark.parametrize("apply", [False, True])
+def test_offline_conflicts_report_all_tables_before_any_writes(
+    tmp_path: Path, *, apply: bool
+) -> None:
+    path = tmp_path / "state/qq_state.sqlite"
+    _execute(
+        path,
+        (
+            "CREATE TABLE player_bindings(actor_platform,actor_account_id,actor_id)",
+            "INSERT INTO player_bindings VALUES "
+            "('onebot','a','123456'),('onebot','b','123456')",
+            "CREATE TABLE group_rank_display_limits(conversation_platform,"
+            "conversation_account_id,conversation_kind,conversation_id)",
+            "INSERT INTO group_rank_display_limits VALUES "
+            "('onebot','a','group','123456'),('onebot','b','group','123456')",
+        ),
+    )
+    before = path.read_bytes()
+    with pytest.raises(PlatformStateMigrationError, match="归属冲突") as exc:
+        migrate_platform_state_identities(data_root=tmp_path, apply=apply)
+    assert "player_bindings: rowid=1,2" in str(exc.value)
+    assert "group_rank_display_limits: rowid=1,2" in str(exc.value)
+    assert "123456" not in str(exc.value)
+    assert path.read_bytes() == before
+
+
+def test_mention_collision_uses_source_group_not_mentioned_actor(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "state.sqlite"
+    _execute(
+        path,
+        (
+            "CREATE TABLE team_resource_subscription_mentions("
+            "conversation_platform,conversation_account_id,conversation_kind,conversation_id,"
+            "team_id,actor_platform,actor_account_id,actor_kind,actor_id,actor_scope_id)",
+            "INSERT INTO team_resource_subscription_mentions VALUES "
+            "('onebot','a','group','1001',1,'onebot','','user','42',''),"
+            "('onebot','b','group','1002',1,'onebot','','user','42','')",
+        ),
+    )
+    migration._reject_principal_collisions(path)
+    _execute(
+        path, ("UPDATE team_resource_subscription_mentions SET conversation_id='1001'",)
+    )
+    with pytest.raises(
+        PlatformStateMigrationError,
+        match="team_resource_subscription_mentions: rowid=1,2",
+    ):
+        migration._reject_principal_collisions(path)
+
+
+def test_principal_preflight_preserves_distinct_business_keys(tmp_path: Path) -> None:
+    path = tmp_path / "state.sqlite"
+    _execute(
+        path,
+        (
+            "CREATE TABLE player_query_usage(actor_platform,actor_account_id,actor_id,"
+            "local_date,scope,player_id,action_key)",
+            "INSERT INTO player_query_usage VALUES "
+            "('onebot','a','1','today','bound',1,'a'),"
+            "('onebot','b','1','today','bound',1,'b')",
+            "CREATE TABLE team_resource_private_subscriptions("
+            "actor_platform,actor_account_id,actor_id,team_id)",
+            "INSERT INTO team_resource_private_subscriptions VALUES "
+            "('onebot','a','1',1),('onebot','b','1',2),"
+            "('qq_official','a','1',1),('qq_official','b','1',1)",
+        ),
+    )
+    migration._reject_principal_collisions(path)
+    _execute(path, ("UPDATE team_resource_private_subscriptions SET team_id=1",))
+    with pytest.raises(
+        PlatformStateMigrationError, match="private_subscriptions: rowid=1,2"
+    ):
+        migration._reject_principal_collisions(path)
+
+
 def _seed_legacy_platform_state(root: Path) -> None:
     _execute(
         root / "state/qq_state.sqlite",
