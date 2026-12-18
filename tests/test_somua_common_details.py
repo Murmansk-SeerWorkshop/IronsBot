@@ -658,9 +658,10 @@ async def test_preparation_cancellation_does_not_mark_connection_ready() -> None
 
 
 @pytest.mark.parametrize("anchor_only", [False, True])
+@pytest.mark.parametrize("kind", ["missing", "legacy", "moved", "changed_score"])
 @pytest.mark.asyncio
 async def test_old_cache_metadata_refresh_is_one_position_and_budgeted(
-    tmp_path: Path, *, anchor_only: bool
+    tmp_path: Path, kind: str, *, anchor_only: bool
 ) -> None:
     import sqlite3
 
@@ -668,11 +669,18 @@ async def test_old_cache_metadata_refresh_is_one_position_and_budgeted(
 
     path = tmp_path / "old-cache.sqlite"
     cache = SqliteRankPageCache(path, enabled=True, ttl_seconds=TTL, allow_stale=False)
+    position = 1 if kind == "moved" else 0
+    score = SCORE - 1 if kind == "changed_score" else SCORE
     cache.save(
-        key=45965, sub_key=1, start=0, end=0, items=[RankEntry(PLAYER, "Demo", SCORE)]
+        key=45965,
+        sub_key=1,
+        start=position,
+        end=position,
+        items=[RankEntry(PLAYER, "Demo", score)],
     )
-    with sqlite3.connect(path) as conn:
-        conn.execute("UPDATE player_rank_facts SET somua_payload = NULL")
+    if kind == "missing":
+        with sqlite3.connect(path) as conn:
+            conn.execute("UPDATE player_rank_facts SET somua_payload = NULL")
     online = AsyncMock(return_value=[SomuaRankEntry(PLAYER, "Demo", SCORE, _slots())])
     service = RankService(RankQueryConfig(), cache, lambda: None, online)
     stamp = clock.now().timestamp()
@@ -689,8 +697,13 @@ async def test_old_cache_metadata_refresh_is_one_position_and_budgeted(
         cast("Any", object()), PLAYER, score=SCORE, anchor_only=anchor_only
     )
     assert selected.rank == 1
-    if anchor_only:
-        assert selected.common_somua is None and selected.common_failure
+    if kind == "legacy":
+        assert selected.common_failure == "旧版榜单未提供常用苏摩"
+        online.assert_not_awaited()
+    elif anchor_only:
+        assert selected.common_somua is None and "额度" in (
+            selected.common_failure or ""
+        )
         online.assert_not_awaited()
     else:
         assert selected.common_somua == _slots()
