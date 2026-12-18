@@ -197,6 +197,7 @@ def build_seer_rendering_components(
     coordinator = RenderCoordinator(
         partial(
             render_html_template,
+            resource_timeout=render_config.native_timeout_seconds,
             img_fetch_fn=resources.image,
             css_fetch_fn=resources.css,
         ),
