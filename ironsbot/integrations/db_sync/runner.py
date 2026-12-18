@@ -267,7 +267,7 @@ class DatabaseSync:
 
                 content_bytes = bytes(content)
                 content_fingerprint = _fingerprint_content(content_bytes)
-                if name == "seerapi":
+                if name in {"seerapi", "aliases"}:
                     _validate_fingerprint(fingerprint, content_fingerprint)
                 download_directory: str | None = None
                 if self.cache_paths is not None:

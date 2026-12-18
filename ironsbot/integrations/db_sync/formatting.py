@@ -50,7 +50,7 @@ def summarize_sync_failure(detail: str) -> str:
         "NETWORK_REQUEST_FAILED": "网络请求失败",
         "Verified database publication fingerprint is missing": "远端未返回校验指纹",
         "Unreadable publication fingerprint": "无法读取远端校验指纹",
-        "SeerAPI download does not match its published fingerprint": (
+        "Database download does not match its published fingerprint": (
             "下载文件与发布校验指纹不符"
         ),
     }.get(code):
