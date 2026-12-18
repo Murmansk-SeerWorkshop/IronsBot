@@ -74,7 +74,7 @@ def _fingerprint_content(content: bytes) -> str:
 
 def _validate_fingerprint(expected: str | None, actual: str) -> None:
     if expected is not None and expected != actual:
-        message = "SeerAPI download does not match its published fingerprint"
+        message = "Database download does not match its published fingerprint"
         raise ValueError(message)
 
 
