@@ -1,4 +1,7 @@
 <!doctype html>
+{% macro pool_avatar(pet) -%}
+  {% if pet.image %}<img class="pool-avatar" src="{{ pet.image }}" alt="{{ pet.name | e }}">{% else %}<span class="pool-avatar-missing">{{ pet.name | e }}</span>{% endif %}
+{%- endmacro %}
 {% from "skill_card_macro.html.j2" import skill_card %}
 {# Short inline runs provide native line-break opportunities without changing text. #}
 {% macro bounded_text(value) -%}{% for chunk in value | batch(12) %}<span>{{ chunk | join | e }}</span>{% endfor %}{%- endmacro %}
@@ -47,7 +50,7 @@
     .pool-diagonal { text-align: center; vertical-align: middle; color: #688aa5; font-size: 18px; }
     .pool-pets { display: block; min-width: 0; max-width: 100%; }
     .pool-avatar { display: inline-block; vertical-align: middle; margin: 2px; width: 48px; height: 48px; object-fit: contain; padding: 2px; background: #071426; border: 1px solid #315f8a; border-radius: 3px; }
-    .pool-avatar-missing { display: inline-block; vertical-align: middle; margin: 2px; width: 48px; height: 48px; background: #102f50; border: 1px dashed #426d91; border-radius: 3px; }
+    .pool-avatar-missing { display: inline-block; vertical-align: middle; margin: 2px; max-width: 6em; overflow-wrap: anywhere; font-size: 14px; line-height: 1.3; color: #fff; }
     .expert-transitions { width: 100%; border-collapse: collapse; table-layout: fixed; }
     .expert-direction, .expert-names { min-width: 0; min-height: 52px; padding: 10px 12px; border: 1px solid #315f8a; }
     .expert-direction { width: 150px; text-align: center; vertical-align: middle; background: #123b62; color: #91e7ff; font-size: 15px; font-weight: 800; }
@@ -193,7 +196,7 @@
                       <th class="pool-cell pool-row-label" style="width: 14%">{{ row.label }}</th>
                       {% for pets in row.cells %}
                         <td class="pool-cell{% if loop.index0 == row_index %} pool-diagonal{% endif %}" style="width: {{ 86 / (item.pool_preview.headers | length) }}%">
-                          {% if loop.index0 == row_index %}—{% elif pets %}<div class="pool-pets">{% for pet in pets %}{% if pet.image %}<img class="pool-avatar" src="{{ pet.image }}" alt="">{% else %}<span class="pool-avatar-missing"></span>{% endif %}{% endfor %}</div>{% endif %}
+                          {% if loop.index0 == row_index %}—{% elif pets %}<div class="pool-pets">{% for pet in pets %}{{ pool_avatar(pet) }}{% endfor %}</div>{% endif %}
                         </td>
                       {% endfor %}
                     </tr>
@@ -206,14 +209,14 @@
                     {% set direction_parts = row.direction.split(' → ') %}
                     <tr>
                       <th class="expert-direction">{{ direction_parts[0] }}&nbsp;<span class="transition-arrow">→</span>&nbsp;{{ direction_parts[1] }}</th>
-                      <td class="expert-names">{% if row.pets %}<div class="pool-pets">{% for pet in row.pets %}{% if pet.image %}<img class="pool-avatar" src="{{ pet.image }}" alt="">{% else %}<span class="pool-avatar-missing"></span>{% endif %}{% endfor %}</div>{% else %}<span class="pool-empty">—</span>{% endif %}</td>
+                      <td class="expert-names">{% if row.pets %}<div class="pool-pets">{% for pet in row.pets %}{{ pool_avatar(pet) }}{% endfor %}</div>{% else %}<span class="pool-empty">—</span>{% endif %}</td>
                     </tr>
                   {% endfor %}
                 </tbody></table>
               {% endif %}
               {% if item.pool_preview.other_rows %}
                 <div class="pool-other"><div class="pool-other-title">其他变化</div>
-                {% for row in item.pool_preview.other_rows %}<div class="pool-other-row"><div class="pool-other-direction">{{ row.direction }}</div><div class="pool-pets">{% for pet in row.pets %}{% if pet.image %}<img class="pool-avatar" src="{{ pet.image }}" alt="">{% else %}<span class="pool-avatar-missing"></span>{% endif %}{% endfor %}</div></div>{% endfor %}
+                {% for row in item.pool_preview.other_rows %}<div class="pool-other-row"><div class="pool-other-direction">{{ row.direction }}</div><div class="pool-pets">{% for pet in row.pets %}{{ pool_avatar(pet) }}{% endfor %}</div></div>{% endfor %}
                 </div>
               {% endif %}
             </div>
