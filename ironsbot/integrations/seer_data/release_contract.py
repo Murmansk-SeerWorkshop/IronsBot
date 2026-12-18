@@ -185,6 +185,14 @@ def validate_published_seerapi_release(engine: Engine) -> None:
                 raise SeerApiReleaseContractError.missing_columns(
                     table, missing_columns
                 )
+        if connection.execute(
+            text(
+                "SELECT 1 FROM pet_special_effect WHERE display_in_pet_info IS NULL "
+                "OR display_in_pet_info NOT IN (0, 1) LIMIT 1"
+            )
+        ).first():
+            message = "Invalid pet_special_effect.display_in_pet_info flag"
+            raise SeerApiReleaseContractError(message)
         metadata = dict(
             connection.execute(
                 text(
