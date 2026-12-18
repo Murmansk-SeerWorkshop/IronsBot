@@ -31,14 +31,17 @@ async def test_compactor_uses_keyword_summary_contract() -> None:
 
 
 @pytest.mark.asyncio
-async def test_compactor_retries_oversized_summary_then_uses_excerpt() -> None:
+@pytest.mark.parametrize("response", ["过长" * 6, " \n "])
+async def test_compactor_retries_unusable_summary_then_uses_excerpt(
+    response: str,
+) -> None:
     calls = 0
 
     async def summarize(text: str, *, max_chars: int) -> str:
         nonlocal calls
-        del text
+        del text, max_chars
         calls += 1
-        return "过长" * max_chars
+        return response
 
     result = await DynamicContentCompactor(
         summarizer=summarize,
@@ -50,7 +53,7 @@ async def test_compactor_retries_oversized_summary_then_uses_excerpt() -> None:
     assert result is not None
     assert result.text == "原始正文足够"
     assert not result.generated_by_ai
-    assert result.display_text == result.text
+    assert result.display_text == "本条动态文本过长，以下为原文节选：\n原始正文足够"
     assert calls == SUMMARY_MAX_ATTEMPTS
 
 
