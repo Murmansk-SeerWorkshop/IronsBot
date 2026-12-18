@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
 from ironsbot.core.outbound import BinaryImagePart, OutboundMessage, TextPart
@@ -135,7 +135,9 @@ class AutocardService:
             prompt_text=_build_autocard_prompt_text(index, matches),
         )
 
-    def select(self, value: AutocardPromptValue) -> AutocardEntry | None:
+    def select(
+        self, value: AutocardPromptValue, *, companion_id: int | None = None
+    ) -> AutocardEntry | None:
         dataset = self._repository.load()
         if value.kind == "chip":
             chip = next(
@@ -162,6 +164,19 @@ class AutocardService:
             if value.kind == "role"
             else _find_autocard_card_by_id(index, value.item_id)
         )
+        if companion_id is not None and value.kind == "card_group":
+            companion = index.cards_by_id.get(companion_id)
+            if item is None or companion is None:
+                return None
+            if index.awakened_id_by_base_id.get(value.item_id) != companion_id:
+                # Weekly snapshots can omit an unchanged competing parent.
+                first = _build_entry(index, "card", item)
+                second = _build_entry(index, "card", companion)
+                return replace(
+                    first,
+                    text=f"{first.text}\n\n{second.text}",
+                    additional_image_keys=second.image_keys,
+                )
         return None if item is None else _build_entry(index, value.kind, item)
 
 
@@ -244,6 +259,7 @@ def _build_autocard_index(dataset: AutocardDataset) -> _AutocardIndex:
     cards_by_id = {_int_field(card, "id"): card for card in dataset.cards}
     base_id_by_card_id: dict[int, int] = {}
     awakened_id_by_base_id: dict[int, int] = {}
+    ambiguous_targets: set[int] = set()
     for base_id, card in cards_by_id.items():
         target_id = _int_field(card, "composeTo")
         if _int_field(card, "compose") != 0 or target_id <= 0:
@@ -256,11 +272,17 @@ def _build_autocard_index(dataset: AutocardDataset) -> _AutocardIndex:
                 target_id,
             )
             continue
+        if target_id in ambiguous_targets:
+            continue
         if target_id in base_id_by_card_id:
+            previous = base_id_by_card_id.pop(target_id)
+            del base_id_by_card_id[previous]
+            del awakened_id_by_base_id[previous]
+            ambiguous_targets.add(target_id)
             logger.warning(
                 "duplicate autocard compose target: target_id=%s base_ids=%s,%s",
                 target_id,
-                base_id_by_card_id[target_id],
+                previous,
                 base_id,
             )
             continue
