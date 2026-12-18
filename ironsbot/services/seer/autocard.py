@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
 from ironsbot.core.outbound import BinaryImagePart, OutboundMessage, TextPart
@@ -135,7 +135,9 @@ class AutocardService:
             prompt_text=_build_autocard_prompt_text(index, matches),
         )
 
-    def select(self, value: AutocardPromptValue) -> AutocardEntry | None:
+    def select(
+        self, value: AutocardPromptValue, *, companion_id: int | None = None
+    ) -> AutocardEntry | None:
         dataset = self._repository.load()
         if value.kind == "chip":
             chip = next(
@@ -162,6 +164,19 @@ class AutocardService:
             if value.kind == "role"
             else _find_autocard_card_by_id(index, value.item_id)
         )
+        if companion_id is not None and value.kind == "card_group":
+            companion = index.cards_by_id.get(companion_id)
+            if item is None or companion is None:
+                return None
+            if index.awakened_id_by_base_id.get(value.item_id) != companion_id:
+                # Weekly snapshots can omit an unchanged competing parent.
+                first = _build_entry(index, "card", item)
+                second = _build_entry(index, "card", companion)
+                return replace(
+                    first,
+                    text=f"{first.text}\n\n{second.text}",
+                    additional_image_keys=second.image_keys,
+                )
         return None if item is None else _build_entry(index, value.kind, item)
 
 
