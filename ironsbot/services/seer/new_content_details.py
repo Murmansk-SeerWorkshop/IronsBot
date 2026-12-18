@@ -73,15 +73,14 @@ class NewContentDetailService:
         if item.category == "skill":
             return format_new_content_skill_detail(item)
         if item.category in {"autocard_card", "autocard_role"}:
-            return self.autocard.select(
-                AutocardPromptValue(
-                    kind="card_group"
-                    if item.grouped_card
-                    else "role"
-                    if item.category == "autocard_role"
-                    else "card",
-                    item_id=item.entity_id,
-                )
+            kind = "role" if item.category == "autocard_role" else "card"
+            value = AutocardPromptValue(
+                "card_group" if item.grouped_card else kind, item.entity_id
+            )
+            return (
+                self.autocard.select(value, companion_id=item.awakened.entity_id)
+                if item.awakened
+                else self.autocard.select(value)
             )
         if item.category in {
             "pet",
