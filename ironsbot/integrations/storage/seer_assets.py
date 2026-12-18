@@ -41,6 +41,7 @@ if TYPE_CHECKING:
 
 
 _NEGATIVE_STATUS_CODES = frozenset({404, 410})
+_MAX_MISSING_ASSETS = 4096
 logger = logging.getLogger(__name__)
 
 
@@ -133,7 +134,7 @@ class SeerAssetStore:
         self._disk = VerifiedFileCache(cache_dir, limits.disk_max_size_bytes)
         self._queue = _AssetQueue(limits.max_network_concurrent)
         self._negative_ttl_seconds = limits.negative_ttl_seconds
-        self._negative: dict[str, float] = {}
+        self._negative: OrderedDict[str, float] = OrderedDict()
         self._inflight: dict[str, _SharedAsset] = {}
 
     async def fetch(
@@ -269,10 +270,16 @@ class SeerAssetStore:
                 finally:
                     asset_source.reset(token)
         except ImageSourceStatusError as error:
-            if error.status_code in _NEGATIVE_STATUS_CODES:
+            if (
+                error.status_code in _NEGATIVE_STATUS_CODES
+                and self._negative_ttl_seconds > 0
+            ):
                 self._negative[cache_key] = (
                     time.monotonic() + self._negative_ttl_seconds
                 )
+                self._negative.move_to_end(cache_key)
+                if len(self._negative) > _MAX_MISSING_ASSETS:
+                    self._negative.popitem(last=False)
             raise
         except ImageSourceError:
             raise
@@ -285,13 +292,11 @@ class SeerAssetStore:
         return asset
 
     def _is_negative(self, cache_key: str) -> bool:
-        expires_at = self._negative.get(cache_key)
-        if expires_at is None:
-            return False
-        if expires_at > time.monotonic():
-            return True
-        self._negative.pop(cache_key, None)
-        return False
+        # A fixed TTL keeps expiry order identical to insertion order.
+        now = time.monotonic()
+        while self._negative and next(iter(self._negative.values())) <= now:
+            self._negative.popitem(last=False)
+        return cache_key in self._negative
 
 
 @dataclass(frozen=True, slots=True)
