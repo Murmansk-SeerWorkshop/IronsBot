@@ -154,7 +154,7 @@ class SeerTeamQueryService:
         messages: list[str] = []
         subscription_prompt: str | None = None
         has_successful_reply = False
-        for team_id in team_ids:
+        for index, team_id in enumerate(team_ids):
             if not is_valid_team_id(team_id):
                 messages.append(TEAM_ID_ERROR_MESSAGE)
                 continue
@@ -165,7 +165,12 @@ class SeerTeamQueryService:
                     str(error),
                     source="战队查询",
                 )
-                return _format_team_unavailable_message(team_ids[0])
+                messages.append(_format_team_unavailable_message(team_id))
+                if remaining := team_ids[index + 1 :]:
+                    messages.append(
+                        "未继续查询的战队：" + "、".join(map(str, remaining))
+                    )
+                break
             except TimeoutError:
                 messages.append(_format_team_timeout_message(team_id))
                 continue
