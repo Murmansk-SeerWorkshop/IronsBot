@@ -86,6 +86,24 @@ def test_admin_notice_targets_use_platform_references() -> None:
 
 
 @pytest.mark.asyncio
+async def test_feature_retry_intersects_current_targets() -> None:
+    from ironsbot.services.messaging.delivery_tasks import DeliveryIntent
+
+    service, sender = _service()
+    group = ConversationRef(Platform.ONEBOT, "group", "3003")
+    removed = ConversationRef(Platform.ONEBOT, "group", "4004")
+    await service.send_feature_notice(
+        "retry",
+        action_name="maintenance",
+        subscription_key="test",
+        intent=DeliveryIntent("event", 100, feature="admin_notice"),
+        recipients=(group, removed),
+    )
+    assert sender.calls[0]["private_actors"] == ()
+    assert sender.calls[0]["group_conversations"] == (group,)
+
+
+@pytest.mark.asyncio
 async def test_send_admin_notice_uses_platform_neutral_targets() -> None:
     service, sender = _service()
     summary = await service.send(

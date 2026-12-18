@@ -9,6 +9,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from ironsbot.core.outbound import DeliveryFailureKind
 from ironsbot.core.platform import private_conversation_for_actor, reference_digest
 from ironsbot.services.messaging.admin_notice import (
     AdminNoticeRecipient,
@@ -83,6 +84,20 @@ class OutboundAdminNoticeSender:
                 for conversation in summary.succeeded
             ),
             (*scoped, *(recipient_by_conversation[item] for item in summary.failed)),
+            tuple(
+                recipient_by_conversation[target]
+                for target, receipt in summary.results
+                if target in summary.failed
+                and target not in summary.uncertain
+                and not receipt.attempted
+                and not receipt.delivered
+                and receipt.error_code != "delivery_pending"
+                and receipt.failure_kind
+                in {
+                    DeliveryFailureKind.TRANSPORT_UNAVAILABLE,
+                    DeliveryFailureKind.RETRYABLE,
+                }
+            ),
         )
         _LOGGER.info(
             "%s delivery complete: private_targets=%d group_targets=%d "
