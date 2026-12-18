@@ -24,7 +24,10 @@ from ironsbot.services.bilibili.detail_coordinator import (
 )
 from ironsbot.services.bilibili.dynamic_history import save_target_dynamics
 from ironsbot.services.bilibili.http_stats import BiliHttpStats, BiliRequestOutcome
-from ironsbot.services.bilibili.hydration import fill_empty_draw_body
+from ironsbot.services.bilibili.hydration import (
+    fill_empty_draw_body,
+    preserve_feed_images,
+)
 from ironsbot.services.bilibili.live_models import (
     LiveObservation,
     LiveStatusUnavailableError,
@@ -226,6 +229,8 @@ class BilibiliService:
                 if enriched is not item:
                     return enriched
             if result.display_item is not None:
+                if purpose is DetailPurpose.FEED:
+                    return preserve_feed_images(item, result.display_item)
                 return result.display_item
             return dict(item)
         hydrated = {**result.item, FEED_SIGNATURE: visible_signature(item)}

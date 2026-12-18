@@ -93,6 +93,23 @@ def _item(
     }
 
 
+@pytest.mark.asyncio
+async def test_feed_retains_images_when_detail_has_only_text(tmp_path: Path) -> None:
+    service = _service(tmp_path, _Clock())
+    source = _item(text="cut", truncated=True)
+    image = "https://example.com/1.jpg"
+    pictures = [{"url": image, "width": 500}]
+    source["modules"]["module_dynamic"]["major"]["opus"]["pics"] = pictures
+    detail = _item(text="complete body")
+    del detail["modules"]["module_dynamic"]["major"]["opus"]["pics"]
+    service.fetch_detail = AsyncMock(return_value=_detail(detail))
+    result = await service.resolve_dynamic_item(source)
+    assert dynamic_content(result) == "complete body"
+    assert result["modules"]["module_dynamic"]["major"]["opus"]["pics"] == pictures
+    assert dynamic_image_urls(result) == [image]
+    assert not complete_revision(result)
+
+
 def _detail(item: dict[str, Any]) -> BiliFeedResponse:
     return BiliFeedResponse(200, {"code": 0, "data": {"item": item}})
 

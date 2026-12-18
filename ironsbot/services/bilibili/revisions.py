@@ -67,6 +67,8 @@ def complete_display_body(item: dict[str, Any]) -> bool:
 
 
 def complete_revision(item: dict[str, Any]) -> bool:
+    if item.get("_ironsbot_display_only"):
+        return False
     modules = item.get("modules")
     if not isinstance(modules, dict):
         return False
