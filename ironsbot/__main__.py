@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: MIT
+import os
+import subprocess
 import sys
 from io import TextIOWrapper
 
@@ -6,7 +8,8 @@ import uvicorn
 from loguru import logger
 from pydantic import ValidationError
 
-from ironsbot.app.bootstrap import bootstrap
+from ironsbot.app.bootstrap import ExtensionBootError, bootstrap
+from ironsbot.app.private_extensions import RECOVERY_ENV
 from ironsbot.config.loader import (
     ConfigFileNotFoundError,
     TOMLDecodeError,
@@ -19,6 +22,18 @@ if __name__ == "__main__" and isinstance(sys.stderr, TextIOWrapper):
 
 try:
     application = bootstrap()
+except ExtensionBootError as error:
+    if __name__ != "__main__" or os.environ.get(RECOVERY_ENV) == "disabled":
+        raise
+    mode = error.next_mode
+    logger.warning(
+        "Private extension registration failed ({}); retrying: {}", error, mode
+    )
+    command = [sys.executable, "-m", "ironsbot"]
+    environment = {**os.environ, RECOVERY_ENV: mode}
+    if os.name == "nt":
+        raise SystemExit(subprocess.call(command, env=environment)) from None
+    os.execve(sys.executable, command, environment)
 except ConfigFileNotFoundError as error:
     if __name__ != "__main__":
         raise
