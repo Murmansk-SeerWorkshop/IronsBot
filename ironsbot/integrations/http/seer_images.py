@@ -211,10 +211,10 @@ class HttpSeerImageSource:
         blob = (
             self._asset_blob_getter(kind, key, snapshot)
             if self._asset_blob_getter is not None
-            and (kind == "pet_body" or official is not None)
+            and (kind in {"pet_body", "pet_head"} or official is not None)
             else None
         )
-        if blob and kind == "pet_body":
+        if blob and kind in {"pet_body", "pet_head"}:
             identity = f"{identity}:blob:{blob}"
         operation = partial(
             self._race_sources,
