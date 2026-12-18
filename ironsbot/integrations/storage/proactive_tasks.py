@@ -204,13 +204,17 @@ class SqliteProactiveTasks:
         with self.db.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
-                "SELECT attempts,max_attempts,delays FROM proactive_tasks "
+                "SELECT attempts,max_attempts,delays,"
+                " json_extract(intent,'$.caller_managed_retry') FROM proactive_tasks "
                 "WHERE id=? AND state='sending'",
                 (task_id,),
             ).fetchone()
             if row is None:
                 return
-            waiting = result.failure_kind is DeliveryFailureKind.TRANSPORT_UNAVAILABLE
+            waiting = (
+                not row[3]
+                and result.failure_kind is DeliveryFailureKind.TRANSPORT_UNAVAILABLE
+            )
             attempts = row[0] + (not waiting)
             state = "success" if result.delivered else "permanent"
             delay = 0.0
@@ -279,6 +283,7 @@ class SqliteProactiveTasks:
                 "SELECT id,target,message,intent,action,subscription,"
                 "max_attempts,delays "
                 "FROM proactive_tasks WHERE state IN ('pending','retry','waiting') "
+                "AND COALESCE(json_extract(intent,'$.caller_managed_retry'),0)=0 "
                 "AND next_at<=? AND expires>? ORDER BY created,position",
                 (time.time(), time.time()),
             ).fetchall()

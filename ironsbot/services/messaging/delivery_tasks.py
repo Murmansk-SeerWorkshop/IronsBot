@@ -29,6 +29,7 @@ class DeliveryIntent:
     source_account: str | None = None
     skin_choices: tuple[tuple[int, int, str], ...] = ()
     discard_on_restart: bool = False
+    caller_managed_retry: bool = False
 
 
 def daily_delivery_expiry() -> float:
