@@ -17,6 +17,8 @@ def test_rank_help_documents_parseable_query_forms() -> None:
     )
 
     assert "成就榜第2页" in message
+    assert "成就榜200名" in message
+    assert "成就榜@成员" in message
     assert "成就榜21-40" in message
     assert "成就榜123456789" in message
     assert "成就榜5000点" in message
