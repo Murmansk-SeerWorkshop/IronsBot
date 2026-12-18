@@ -952,6 +952,31 @@ def test_manual_query_uses_own_cached_result_without_logging_in(tmp_path: Path) 
     assert len(game.calls) == 1
 
 
+@pytest.mark.asyncio
+async def test_midnight_response_neither_cached_nor_sent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, game, delivery, _, _sessions = _service(tmp_path)
+    today = date(2026, 8, 2)
+    monkeypatch.setattr(service, "_today", lambda: today)
+    send = game.send_and_wait
+
+    async def cross_midnight(*args: Any, **kwargs: Any) -> tuple[None, bytes]:
+        nonlocal today
+        today = date(2026, 8, 3)
+        return await send(*args, **kwargs)
+
+    monkeypatch.setattr(game, "send_and_wait", cross_midnight)
+    await service.send_daily_notifications()
+    assert not delivery.messages
+    assert service.cached_query(_request(1001)) is None
+    recreated, _, _, _, _ = _service(tmp_path)
+    assert recreated.cached_query(_request(1001)) is None
+    result = await service.query(_request(1001))
+    assert result.day == today.isoformat()
+    assert not result.from_cache
+
+
 def test_daily_result_survives_service_recreation(tmp_path: Path) -> None:
     first, _game, _delivery, _bindings, first_sessions = _service(tmp_path)
     asyncio.run(first.query(_request(1001)))
