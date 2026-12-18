@@ -42,6 +42,7 @@ def fetch_cached_score_segment(  # noqa: C901, PLR0911, PLR0912, PLR0913
     page_start: Callable[[int], int],
     tie_page_limit: int,
     excluded_user_ids: Collection[int],
+    allow_stale: bool = False,
 ) -> RankScoreSearchResult | None:
     """Return a proved score segment from complete cached pages only."""
 
@@ -69,16 +70,18 @@ def fetch_cached_score_segment(  # noqa: C901, PLR0911, PLR0912, PLR0913
         if aligned < page_start(start_index) or aligned >= end_index:
             return None
         if aligned not in pages:
-            cached = _cached_page(
-                cache,
+            cached = cache.page(
                 key=key,
                 sub_key=sub_key,
                 start=aligned,
-                page_size=page_size,
+                end=aligned + page_size - 1,
+                allow_stale=allow_stale,
             )
             if cached is None:
                 return None
-            pages[aligned] = cached
+            pages[aligned] = RankPageResult(
+                list(cached.items), float(cached.fetched_at), from_cache=True
+            )
         return pages[aligned]
 
     first_page = read_page(candidate_starts[0])
@@ -218,7 +221,7 @@ def cached_player_lookup(  # noqa: PLR0913
         sub_key=sub_key,
         user_id=user_id,
         minimum_limit=search_limit,
-        allow_stale=True,
+        allow_stale=allow_stale,
     )
     if miss is None:
         return None
@@ -229,30 +232,6 @@ def cached_player_lookup(  # noqa: PLR0913
         fetched_at=miss.fetched_at,
         queried=True,
         cost=RankLookupCost(cache_page_hits=1),
-    )
-
-
-def _cached_page(
-    cache: Any,
-    *,
-    key: int,
-    sub_key: int,
-    start: int,
-    page_size: int,
-) -> RankPageResult | None:
-    cached = cache.page(
-        key=key,
-        sub_key=sub_key,
-        start=start,
-        end=start + page_size - 1,
-        allow_stale=False,
-    )
-    if cached is None:
-        return None
-    return RankPageResult(
-        items=list(cached.items),
-        fetched_at=float(cached.fetched_at),
-        from_cache=True,
     )
 
 

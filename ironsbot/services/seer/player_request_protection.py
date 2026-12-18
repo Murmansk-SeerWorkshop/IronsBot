@@ -111,6 +111,7 @@ class PlayerRequestProtectionService:
         priority: HeadlessRequestPriority | None = None,
         timeout_seconds: float | None = None,
         semantic_request: SemanticRequest | None = None,
+        cancel_unshared: bool = False,
         _retry_after_background_failure: bool = True,
     ) -> T:
         is_superuser = actor is not None and self._features.is_actor_superuser(actor)
@@ -197,7 +198,22 @@ class PlayerRequestProtectionService:
             self._execute(item),
             name=f"seer-player-request:{label}",
         )
+        if cancel_unshared and request_key is None:
+            return cast("T", await self._await_exclusive(item))
         return cast("T", await asyncio.shield(item.future))
+
+    async def _await_exclusive(self, item: _QueuedRequest) -> Any:
+        try:
+            return await asyncio.shield(item.future)
+        except asyncio.CancelledError:
+            # An exclusive quota reservation must outlive its actual operation.
+            if item.task is not None and not item.task.done():
+                item.task.cancel()
+                await asyncio.gather(item.task, return_exceptions=True)
+                # Cancellation before _execute starts skips its finally block.
+                if item in self._active:
+                    self._active.remove(item)
+            raise
 
     async def on_headless_state_change(
         self,
