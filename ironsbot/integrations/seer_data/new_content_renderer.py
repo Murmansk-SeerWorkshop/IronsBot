@@ -25,7 +25,6 @@ from ironsbot.services.seer.new_content import (
     NewContentSnapshotChangedError,
     format_new_content_category_count,
     new_content_category_preview_items,
-    new_content_root_category_items,
 )
 from ironsbot.services.seer.new_content_diff import (
     compared_text_values,
@@ -282,7 +281,7 @@ def _initial_rows(  # noqa: PLR0913 - the render inputs remain explicit
                 code=code,
                 name=CATEGORY_NAMES[category],
                 description=format_new_content_category_count(
-                    new_content_root_category_items(snapshot, category)
+                    snapshot.items_for(category)
                 ),
                 metadata="",
                 side_title="",
