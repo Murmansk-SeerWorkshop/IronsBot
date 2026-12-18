@@ -1,5 +1,6 @@
 import asyncio
 
+import pytest
 from pytest import MonkeyPatch
 
 from ironsbot.app.ai_health import check_configured_ai_api
@@ -9,6 +10,7 @@ from ironsbot.integrations.http.ai import (
     AiApiTestResult,
     HttpAiCompletionClient,
 )
+from ironsbot.services.ai.client import AiRequestTimeoutError
 from ironsbot.services.ai.responses import AiResponseResult
 from tests.helpers.ai import configured_ai_config
 
@@ -36,7 +38,7 @@ class _Client:
         model = str(json["model"])
         self.models.append(model)
         if model == "primary":
-            return _Response(429, {"error": {"message": "limited"}})
+            return _Response(404, {"error": {"message": "missing model"}})
         return _Response(200, {"choices": [{"message": {"content": "OK"}}]})
 
 
@@ -120,10 +122,12 @@ def test_completion_returns_last_api_error_when_all_models_fail() -> None:
         provider="test",
         model="backup",
         error_kind="http",
+        attempts=("test/primary: HTTP 500 (http)", "test/backup: HTTP 500 (http)"),
     )
 
 
-def test_completion_uses_next_provider_after_auth_failure() -> None:
+@pytest.mark.parametrize("status", [401, 402, 403, 429])
+def test_completion_skips_provider_after_account_failure(status: int) -> None:
     class ProviderClient:
         def __init__(self) -> None:
             self.urls: list[str] = []
@@ -131,7 +135,7 @@ def test_completion_uses_next_provider_after_auth_failure() -> None:
         async def post(self, url: str, *_: object, **__: object) -> _Response:
             self.urls.append(url)
             if "primary.test" in url:
-                return _Response(401, {"error": {"message": "bad key"}})
+                return _Response(status, {"error": {"message": "account failure"}})
             return _Response(200, {"choices": [{"message": {"content": "OK"}}]})
 
     config = AiConfig(
@@ -160,3 +164,23 @@ def test_completion_uses_next_provider_after_auth_failure() -> None:
         "https://primary.test/v1/chat/completions",
         "https://backup.test/v1/chat/completions",
     ]
+
+
+@pytest.mark.asyncio
+async def test_total_timeout_stops_remaining_models() -> None:
+    timeouts: list[float] = []
+
+    class SlowClient:
+        async def post(self, *_: object, timeout: float, **__: object) -> _Response:
+            timeouts.append(timeout)
+            if len(timeouts) == 1:
+                await asyncio.sleep(0)
+                return _Response(404, {})
+            await asyncio.Event().wait()
+            raise AssertionError
+
+    config = configured_ai_config(models=("one", "two", "three"), timeout=0.1)
+    with pytest.raises(AiRequestTimeoutError):
+        await HttpAiCompletionClient(SlowClient(), config).complete([])
+    assert len(timeouts) == len(("one", "two"))
+    assert 0 < timeouts[1] < timeouts[0] <= config.timeout
