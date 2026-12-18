@@ -50,6 +50,7 @@ jobs:
               shell: bash
               timeout-minutes: 30
               run: |
+                  python scripts/check_version_sync.py
                   python -m uv run --no-sync pytest -q --tb=short
                   python -m uv run --no-sync ruff check ironsbot tests packages/litehtml_core
                   python -m uv run --no-sync python scripts/check_repo.py --static
@@ -112,7 +113,7 @@ jobs:
                     custom_revision="1"
                   fi
 
-                  echo "fork_version=${base_version}.${custom_revision}" >> "$GITHUB_OUTPUT"
+                  echo "fork_version=${base_version}.${custom_revision}-${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
 
             - name: Generate Tags
               uses: docker/metadata-action@v6
@@ -125,7 +126,8 @@ jobs:
                   tags: |
                       type=raw,value=latest,enable=${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
                       type=raw,value=${{ steps.fork_version.outputs.fork_version }}
-                      type=sha,prefix=sha-
+                      type=sha,prefix=sha-,format=long
+                      type=sha,prefix=sha-,format=short
                       type=ref,event=branch
                       type=ref,event=tag
                       type=semver,pattern={{version}}
@@ -308,19 +310,52 @@ jobs:
                   read -r upstream_ref _ < <(git ls-remote --exit-code origin refs/heads/main)
                   test "$upstream_ref" = "$GITHUB_SHA"
 
-            - name: Build and Publish
+            - name: Publish verified candidate
               id: build
-              uses: docker/build-push-action@v7
-              with:
-                  context: .
-                  push: true
-                  tags: ${{ steps.metadata.outputs.tags }}
-                  labels: ${{ steps.metadata.outputs.labels }}
-                  build-args: |
-                      PYTHON_VERSION=${{ env.PYTHON_VERSION }}
-                      IRONSBOT_PROJECT_URL=${{ github.server_url }}/${{ github.repository }}
-                      IRONSBOT_RUNTIME_EXTRA=${{ env.IRONSBOT_RUNTIME_EXTRA }}
-                  cache-from: type=gha
+              shell: bash
+              env:
+                  IMAGE_TAGS: ${{ steps.metadata.outputs.tags }}
+                  CANDIDATE_ID: ${{ steps.candidate.outputs.imageid }}
+              run: |
+                  set -euo pipefail
+                  : "${IMAGE_TAGS:?missing image tags}" "${CANDIDATE_ID:?missing candidate}"
+                  test "$(docker image inspect "ironsbot-ci:$GITHUB_SHA" --format '{{.Id}}')" = "$CANDIDATE_ID"
+                  declare -A verified
+                  publish() {
+                      local tag="$1" repo="${1%:*}" digest
+                      docker tag "$CANDIDATE_ID" "$tag"
+                      docker push "$tag" | tee "$RUNNER_TEMP/push.log"
+                      digest=$(sed -nE 's/.*digest: (sha256:[0-9a-f]{64}).*/\1/p' "$RUNNER_TEMP/push.log")
+                      [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+                      if [[ -z "${verified[$repo]:-}" ]]; then
+                          docker pull "$repo@$digest"
+                          test "$(docker image inspect "$repo@$digest" --format '{{.Id}}')" = "$CANDIDATE_ID"
+                          verified[$repo]="$digest"
+                      fi
+                      test "${verified[$repo]}" = "$digest"
+                      echo "$tag: $digest (candidate $CANDIDATE_ID)" >> "$GITHUB_STEP_SUMMARY"
+                  }
+                  mapfile -t tags < <(printf '%s\n' "$IMAGE_TAGS" | sed '/^$/d')
+                  for tag in "${tags[@]}"; do
+                      if [[ "$tag" == *":sha-$GITHUB_SHA" ]]; then publish "$tag"; fi
+                  done
+                  for tag in "${tags[@]}"; do
+                      repo="${tag%:*}"
+                      test -n "${verified[$repo]:-}"
+                      if [[ "$tag" != *":sha-$GITHUB_SHA" && "$tag" != *:latest ]]; then publish "$tag"; fi
+                  done
+                  if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+                      read -r current _ < <(git ls-remote --exit-code origin refs/heads/main)
+                      test "$current" = "$GITHUB_SHA"
+                      trap 'echo "::error::Latest promotion incomplete; check registry digests for $tag before retrying"' ERR
+                      set -E
+                      for tag in "${tags[@]}"; do
+                          if [[ "$tag" == *:latest ]]; then publish "$tag"; fi
+                      done
+                      trap - ERR
+                  fi
+                  first_repo="${tags[0]%:*}"
+                  echo "digest=${verified[$first_repo]}" >> "$GITHUB_OUTPUT"
 
             - name: Record published image size
               shell: bash
