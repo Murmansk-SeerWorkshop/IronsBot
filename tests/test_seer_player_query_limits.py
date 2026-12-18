@@ -364,6 +364,60 @@ async def test_rank_shared_slot_and_cache_only_after_exhaustion(
     assert quota.check(actor=actor, player_id=700001, action_key="player").allowed
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_owner", [True, False])
+async def test_cancelled_rank_waiter_holds_slot_until_shared_work_ends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, cancel_owner: bool
+) -> None:
+    from ironsbot.services.seer.rank_list_models import RankPlayerCommand
+    from tests.test_seer_rank_command_services import (
+        FakeDisplay,
+        FakeLocalRank,
+        _query_service,
+    )
+
+    quota = _quota(tmp_path, SqlitePlayerBindingStore(tmp_path / "bindings.sqlite"))
+    service = _query_service(FakeLocalRank(), FakeDisplay())
+    protection = PlayerRequestProtectionService(
+        PlayerRequestProtectionConfig(enabled=True),
+        _Features(),
+        cast("Any", SimpleNamespace(healthy_worker_count=1)),
+        asyncio.create_task,
+    )
+    monkeypatch.setattr(service, "_quotas", quota)
+    monkeypatch.setattr(service, "_requests", protection)
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def fetch(*_args: Any, **_kwargs: Any) -> None:
+        started.set()
+        await release.wait()
+        raise TimeoutError
+
+    transport = AsyncMock(side_effect=fetch)
+    monkeypatch.setattr(service, "_fetch_player_message", transport)
+    command = RankPlayerCommand("成就点数", 123456)
+    other = ActorRef(Platform.QQ_OFFICIAL, "other", account_id="app")
+    owner, joiner = (ACTOR, other) if cancel_owner else (other, ACTOR)
+    first = asyncio.create_task(service.prepare_player(command, actor=owner))
+    await asyncio.wait_for(started.wait(), timeout=3)
+    second = asyncio.create_task(service.prepare_player(command, actor=joiner))
+    await asyncio.sleep(0)
+    cancelled, waiting = (first, second) if cancel_owner else (second, first)
+    cancelled.cancel()
+    await asyncio.sleep(0)
+    try:
+        assert not quota.check(
+            actor=ACTOR, player_id=123456, action_key="player"
+        ).allowed
+    finally:
+        release.set()
+        await asyncio.gather(first, second, return_exceptions=True)
+    assert cancelled.cancelled()
+    assert "超时" in waiting.result().message
+    transport.assert_awaited_once()
+    assert quota.check(actor=ACTOR, player_id=123456, action_key="player").allowed
+
+
 def test_rank_reservations_follow_verified_principal(tmp_path: Path) -> None:
     identities = IdentityPrincipalService()
     official = ActorRef(Platform.QQ_OFFICIAL, "openid", account_id="app")
