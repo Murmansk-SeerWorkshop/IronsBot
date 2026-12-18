@@ -22,6 +22,7 @@ MEDIA_CLEANUP_INTERVAL_SECONDS = 3600
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
+    from typing import Any
 
     from ironsbot.services.bilibili.outbound_delivery import (
         BilibiliDynamicOutboundSender,
@@ -56,6 +57,8 @@ class BiliDeliveryRecovery:
             for entry in ledger.pending():
                 dynamic_id = delivery_key(entry["item"])
                 before = ledger.state_counts(dynamic_id)
+                if await self._recover_terminal(entry, before):
+                    continue
                 categories = tuple(entry["categories"])
                 current = self.targets.push_targets_for_dynamic(
                     entry["uid"], categories=categories
@@ -145,26 +148,45 @@ class BiliDeliveryRecovery:
                     full_private_conversations=retained("full_private_conversations"),
                     link_private_conversations=retained("link_private_conversations"),
                 )
-                try:
-                    if not selected.has_targets:
-                        ledger.skip_remaining(dynamic_id)
-                        await self._report(dynamic_id, before)
-                        continue
-                    await self.sender.send(
-                        entry["item"],
-                        entry["pub_ts"],
-                        entry["uid"],
-                        selected,
-                        categories,
-                        resume=True,
-                    )
-                    self._backoff(dynamic_id, selected)
-                    await self._report(dynamic_id, before)
-                except Exception:
-                    _LOGGER.exception(
-                        "Bilibili recovery failed: dynamic=%s",
-                        entry["item"].get("id_str"),
-                    )
+                await self._resume(entry, selected, before)
+
+    async def _resume(
+        self, entry: dict[str, Any], selected: BiliPushTargets, before: dict[str, int]
+    ) -> None:
+        ledger = self.sender.ledger
+        assert ledger is not None
+        key = delivery_key(entry["item"])
+        try:
+            if selected.has_targets:
+                await self.sender.send(
+                    entry["item"],
+                    entry["pub_ts"],
+                    entry["uid"],
+                    selected,
+                    tuple(entry["categories"]),
+                    resume=True,
+                )
+                self._backoff(key, selected)
+            else:
+                ledger.skip_remaining(key)
+            await self._report(key, before)
+        except Exception:
+            _LOGGER.exception("Bilibili recovery failed: dynamic=%s", key)
+
+    async def _recover_terminal(
+        self, entry: dict[str, Any], before: dict[str, int]
+    ) -> bool:
+        if before.keys() & {"pending", "sending", "waiting", "retry"}:
+            return False
+        key = delivery_key(entry["item"])
+        try:
+            await self.sender.recover_terminal_notice(entry["item"], entry["uid"])
+            await self._report(key, before)
+        except Exception:
+            _LOGGER.exception(
+                "Bilibili terminal notice recovery failed: dynamic=%s", key
+            )
+        return True
 
     async def _restore_revisions(self) -> None:
         if self.before_recover is not None:
