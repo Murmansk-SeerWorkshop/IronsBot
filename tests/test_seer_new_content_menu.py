@@ -290,7 +290,11 @@ def test_explicit_preview_is_bounded_and_keeps_corrections_folded() -> None:
     assert isinstance(layout, NewContentMenuLayout)
     assert layout.expanded_categories == frozenset({"pet"})
     menu = build_new_content_menu(snapshot, layout)
-    assert menu.choices[0].description == "6 项"
+    assert menu.choices[0].description == "6 项新增｜1 项修改"
+    added_only = replace(snapshot, items=items[:-1])
+    assert (
+        build_new_content_menu(added_only, layout).choices[0].description == "6 项新增"
+    )
     assert [choice.action.item for choice in menu.choices[1:]] == list(items[:5])
     focused = build_new_content_menu(
         snapshot, focus_new_content_category(layout, "pet")
@@ -303,7 +307,9 @@ def test_explicit_preview_is_bounded_and_keeps_corrections_folded() -> None:
     )
     assert isinstance(folded, NewContentMenuLayout)
     assert not folded.expanded_categories
-    assert len(build_new_content_menu(corrections, folded).choices) == 1
+    revised = build_new_content_menu(corrections, folded)
+    assert len(revised.choices) == 1
+    assert revised.choices[0].description == "1 项修改"
 
 
 def test_incomparable_category_is_not_reported_as_no_changes() -> None:
