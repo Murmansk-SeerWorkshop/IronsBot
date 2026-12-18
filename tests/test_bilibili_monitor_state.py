@@ -859,6 +859,31 @@ async def test_bili_mode_display_distinguishes_default_config_and_runtime(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("collision", [FIRE_BILI_ALIAS, str(FIRE_BILI_UID)])
+async def test_push_mode_requires_explicit_uid_for_collisions(
+    tmp_path: Path, collision: str
+) -> None:
+    other = FIRE_BILI_UID + 1
+    group = _group(987654321)
+    service = _target_service(
+        _bili_config(
+            accounts={FIRE_BILI_ALIAS: {"uid": FIRE_BILI_UID}, "other": {"uid": other}},
+            push={"groups": {"987654321": {"accounts": [FIRE_BILI_ALIAS, "other"]}}},
+        ),
+        _features({"987654321": ["bili_push"]}),
+        tmp_path,
+        account_names={FIRE_BILI_UID: FIRE_BILI_ALIAS, other: collision},
+    )
+    assert "UID:数字" in await service.update_push_mode(group, collision, "链接")
+    assert "没有订阅" in await service.update_push_mode(group, "UID:999", "链接")
+    assert service.mode_for_uid(group, FIRE_BILI_UID) == "full"
+    assert service.mode_for_uid(group, other) == "full"
+    await service.update_push_mode(group, f"UID:{FIRE_BILI_UID}", "链接")
+    assert service.mode_for_uid(group, FIRE_BILI_UID) == "link"
+    assert service.mode_for_uid(group, other) == "full"
+
+
+@pytest.mark.asyncio
 async def test_bili_push_mode_accepts_alias_and_uid_without_public_name(
     tmp_path: Path,
 ) -> None:
