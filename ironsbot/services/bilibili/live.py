@@ -25,7 +25,7 @@ from ironsbot.services.bilibili.live_preview import (
     live_subscription_key,
     parse_live_preview,
 )
-from ironsbot.services.bilibili.live_ws import eligible_rooms, socket_uids
+from ironsbot.services.bilibili.live_ws import eligible_rooms
 from ironsbot.services.bilibili.parser import dynamic_content
 from ironsbot.services.messaging.delivery_tasks import DeliveryIntent
 
@@ -147,12 +147,9 @@ class BiliLiveMonitor:
             self._bootstrap()
             now = self.clock()
             selected = []
-            sockets = socket_uids(self)
-            trial = self.service.config.live_socket.trial_uid
+            sockets = self.service.config.live_socket.enabled
             for uid in self.service.targets.monitored_uids():
-                if not self.service.targets.live_targets(uid) and not (
-                    uid == trial and uid in sockets
-                ):
+                if not self.service.targets.live_targets(uid):
                     continue
                 account = self.store.account(uid)
                 scheduled = any(
@@ -163,17 +160,17 @@ class BiliLiveMonitor:
                 )
                 regular = shared_due and not startup
                 age = now - account.checked_at
-                if uid in sockets and uid in self._recheck:
+                if sockets and uid in self._recheck:
                     # One delayed HTTP confirmation when the room API lags the event.
                     due = first or age >= LIVE_CHECK_SECONDS
-                elif uid in sockets and self._healthy(account, now):
+                elif sockets and self._healthy(account, now):
                     # A preview never overrides a healthy socket.
                     due = first
                 else:
                     active = scheduled or account.status == 1
                     due = (
                         first
-                        or (uid == trial and uid in sockets and not account.room_id)
+                        or (sockets and account.status is None)
                         or (active and age >= LIVE_CHECK_SECONDS)
                         or (regular and age >= 1)
                     )
@@ -185,7 +182,7 @@ class BiliLiveMonitor:
                 trace = self._recheck.pop(uid, None)
                 if (
                     trace
-                    and uid in sockets
+                    and sockets
                     and now - self._signal_at[uid] <= 2 * LIVE_CHECK_SECONDS
                 ):
                     traces[uid] = trace
@@ -320,8 +317,9 @@ class BiliLiveMonitor:
             account.offline_count = 0
             if previous != 1:
                 # A persisted offline row is not an observed start during this run.
-                if account.uid not in self._observed and account.uid in socket_uids(
-                    self
+                if (
+                    account.uid not in self._observed
+                    and self.service.config.live_socket.enabled
                 ):
                     account.status = None
                 notices.extend(self._started(account, observation, now))
