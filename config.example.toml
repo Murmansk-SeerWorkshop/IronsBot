@@ -757,6 +757,16 @@ patterns = ["联动", "联名"]
 label = "创作"
 patterns = ["创作", "二创", "同人", "征稿", "投稿", "作品征集"]
 
+# EN: Move broad keywords out of all-day patterns. Windows use publication time
+# in Beijing, inclusive start and exclusive end, independent of live reminders.
+# 中文：将宽泛关键词从全天规则移到窗口内，按北京时间的发布时间判断，含起点不含终点，与直播预告无关。
+# EN: Overnight windows use the weekday on which the window starts.
+# 中文：跨午夜的窗口按开始日判断星期。
+# [bilibili.category_subscriptions.accounts.example_account.categories.version_preview]
+# label = "版本预告"
+# patterns = ["新版本.*即将到来", "查看下方长图"]
+# windows = [{ weekdays = ["mon", "wed"], start = "17:00", end = "18:00", patterns = ["新版本", "即将到来", "长图"] }]
+
 [messaging]
 # Default: []
 # EN: Fixed command replies. Each action is available in both private and group
