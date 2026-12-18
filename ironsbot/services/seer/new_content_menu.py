@@ -15,11 +15,11 @@ from .new_content import (
     NewContentCategory,
     NewContentItem,
     NewContentSnapshot,
+    format_new_content_category_count,
     format_new_content_item_description,
     format_new_content_pool_transition,
     new_content_category_preview_items,
     new_content_category_unavailable_message,
-    new_content_root_category_items,
     new_content_stale_week_message,
 )
 
@@ -159,8 +159,8 @@ def build_new_content_menu(
     choices: list[NewContentChoice] = []
     for index, category in enumerate(layout.display_categories):
         code = chr(ord("a") + index)
-        items = new_content_root_category_items(snapshot, category)
-        description = f"{len(items)} 项"
+        items = snapshot.items_for(category)
+        description = format_new_content_category_count(items)
         is_pool = category in PEAK_POOL_NEW_CONTENT_CATEGORIES
         expanded = category in layout.expanded_categories
         if is_pool and expanded:
