@@ -8,9 +8,11 @@ import time
 from dataclasses import asdict
 from typing import TYPE_CHECKING
 
+from ironsbot.core.delivery_attempt import delivery_execution
 from ironsbot.core.outbound import DeliveryFailureKind, ExecutionIdentity, SendResult
 from ironsbot.core.platform import Platform
 from ironsbot.integrations.storage.sqlite import SqliteDatabase
+from ironsbot.services.bilibili.delivery_lifecycle import DeliveryOwnershipLostError
 
 if TYPE_CHECKING:
     import sqlite3
@@ -46,6 +48,20 @@ class DeliveryLifecycleStore:
     @staticmethod
     def _target(target: ConversationRef) -> str:
         return json.dumps(asdict(target), sort_keys=True)
+
+    def _owns_execution(self, db: sqlite3.Connection, dynamic_id: str) -> bool:
+        ownership = delivery_execution.get()
+        if ownership is None:
+            return True
+        return (
+            ownership[0] == dynamic_id
+            and db.execute(
+                "SELECT 1 FROM delivery_executions "
+                "WHERE id=? AND owner=? AND expires>?",
+                (*ownership, self._now()),
+            ).fetchone()
+            is not None
+        )
 
     def acquire_execution(self, key: str, owner: str) -> bool:
         with self._connect() as db:
@@ -134,6 +150,8 @@ class DeliveryLifecycleStore:
     ) -> float:
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
+            if not self._owns_execution(db, dynamic_id):
+                raise DeliveryOwnershipLostError
             db.execute(
                 "UPDATE stages SET started_at=?,deadline_at=? "
                 "WHERE dynamic_id=? AND target=? AND stage=? AND deadline_at=0 "
@@ -158,6 +176,8 @@ class DeliveryLifecycleStore:
     ) -> None:
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
+            if not self._owns_execution(db, dynamic_id):
+                return
             row = db.execute(
                 "SELECT state,attempts FROM stages WHERE dynamic_id=? "
                 "AND target=? AND stage=?",
@@ -247,6 +267,9 @@ class DeliveryLifecycleStore:
         self, dynamic_id: str, target: ConversationRef, stage: str, result: SendResult
     ) -> None:
         with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not self._owns_execution(db, dynamic_id):
+                return
             db.execute(
                 "UPDATE stages SET state='waiting',result=?,"
                 "started_at=CASE WHEN attempts=0 THEN 0 ELSE started_at END,"
