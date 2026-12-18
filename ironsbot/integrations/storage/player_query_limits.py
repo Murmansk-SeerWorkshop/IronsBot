@@ -12,7 +12,11 @@ from ironsbot.integrations.storage.sqlite import (
     require_sqlite_columns,
 )
 from ironsbot.services.identity_principals import default_actor_principal
-from ironsbot.services.seer.player_query_limits import PlayerQueryUsage
+from ironsbot.services.seer.player_query_limits import (
+    PlayerQueryQuotaScope,
+    PlayerQueryUsage,
+    quota_scopes,
+)
 
 if TYPE_CHECKING:
     import sqlite3
@@ -20,7 +24,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from ironsbot.core.platform import ActorPrincipal, ActorRef
-    from ironsbot.services.seer.player_query_limits import PlayerQueryQuotaScope
 
 _LEGACY_SCHEMA = """
 CREATE TABLE IF NOT EXISTS player_query_usage (
@@ -144,16 +147,7 @@ class SqlitePlayerQueryLimitStore:
             action_key,
         )
         with self._database.connect() as conn:
-            row = conn.execute(
-                """
-                SELECT usage_count FROM player_query_usage
-                WHERE local_date = ? AND principal_kind = ?
-                  AND principal_id = ? AND scope = ?
-                  AND player_id = ? AND action_key = ?
-                """,
-                key,
-            ).fetchone()
-        used_count = 0 if row is None else int(row[0])
+            used_count = _used_count(conn, key)
         return PlayerQueryUsage(
             allowed=used_count < limit,
             used_count=used_count,
@@ -181,16 +175,7 @@ class SqlitePlayerQueryLimitStore:
         )
         with self._database.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute(
-                """
-                SELECT usage_count FROM player_query_usage
-                WHERE local_date = ? AND principal_kind = ?
-                  AND principal_id = ? AND scope = ?
-                  AND player_id = ? AND action_key = ?
-                """,
-                key,
-            ).fetchone()
-            used_count = 0 if row is None else int(row[0])
+            used_count = _used_count(conn, key)
             if used_count >= limit:
                 return PlayerQueryUsage(
                     allowed=False,
@@ -203,15 +188,15 @@ class SqlitePlayerQueryLimitStore:
                 INSERT INTO player_query_usage (
                     local_date, principal_kind, principal_id, scope,
                     player_id, action_key, usage_count, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, 1, ?)
                 ON CONFLICT (
                     local_date, principal_kind, principal_id,
                     scope, player_id, action_key
                 ) DO UPDATE SET
-                    usage_count = excluded.usage_count,
+                    usage_count = player_query_usage.usage_count + 1,
                     updated_at = excluded.updated_at
                 """,
-                (*key, next_count, _utc_now()),
+                (*key, _utc_now()),
             )
         return PlayerQueryUsage(
             allowed=True,
@@ -300,13 +285,36 @@ def _migrate_to_principals(connection: sqlite3.Connection) -> None:
     connection.execute("ALTER TABLE player_query_usage_v3 RENAME TO player_query_usage")
 
 
+_UsageKey = tuple[str, str, str, PlayerQueryQuotaScope, int, str]
+
+
+def _used_count(connection: sqlite3.Connection, key: _UsageKey) -> int:
+    local_date, kind, principal_id, scope, player_id, action_key = key
+    row = connection.execute(
+        """
+        SELECT COALESCE(SUM(usage_count), 0) FROM player_query_usage
+        WHERE local_date = ? AND principal_kind = ? AND principal_id = ?
+          AND scope IN (?, ?) AND player_id = ? AND action_key = ?
+        """,
+        (
+            local_date,
+            kind,
+            principal_id,
+            *quota_scopes(scope),
+            player_id,
+            action_key,
+        ),
+    ).fetchone()
+    return int(row[0])
+
+
 def _usage_key(
     local_date: date,
     principal: ActorPrincipal,
     scope: PlayerQueryQuotaScope,
     player_id: int,
     action_key: str,
-) -> tuple[object, ...]:
+) -> _UsageKey:
     return (
         local_date.isoformat(),
         *_principal_values(principal),
