@@ -169,7 +169,7 @@ def test_recovery_uses_only_registered_untampered_package(
         sys.modules.pop(key, None)
 
 
-@pytest.mark.parametrize("failure", ["factory", "registration", "incompatible"])
+@pytest.mark.parametrize("failure", ["factory", "registration", "incompatible", "exit"])
 def test_extension_process_recovery(tmp_path: Path, failure: str) -> None:
     root = tmp_path / "data/private_extensions"
     (tmp_path / "bot.toml").write_text(
@@ -225,13 +225,16 @@ if os.getenv("FAIL_REGISTRATION"):
         assert result.returncode == 0, result.stderr
         assert started.read_text() == expected
 
-    if failure in {"factory", "incompatible"}:
+    if failure in {"factory", "incompatible", "exit"}:
         install_private_extension_archive(_package_archive(), root)
         run("initial:private")
         if failure == "incompatible":
             env["FAIL_REGISTRATION"] = "1"
         install_private_extension_archive(_package_archive(factory="missing"), root)
-        run("verified:private" if failure == "factory" else "disabled:public")
+        if failure == "exit":
+            plugin = root / "current/ironsbot_private_lineup/plugin.py"
+            plugin.write_text("raise SystemExit(3)", encoding="utf-8")
+        run("disabled:public" if failure == "incompatible" else "verified:private")
     else:
         install_private_extension_archive(_package_archive(), root)
         plugin = root / "current/ironsbot_private_lineup/plugin.py"
