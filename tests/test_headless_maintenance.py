@@ -5,13 +5,18 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from ironsbot.app.lifecycle import TaskOwner
+from ironsbot.core.platform import ConversationRef, Platform
 from ironsbot.integrations.headless_seer.command_id import COMMAND_ID
 from ironsbot.integrations.headless_seer.game import SeerGame
 from ironsbot.integrations.headless_seer.packets.head import HeadInfo
 from ironsbot.integrations.headless_seer.packets.maintenance import (
     decode_maintenance_notice,
 )
-from ironsbot.services.messaging.admin_notice import AdminNoticeService
+from ironsbot.services.messaging.admin_notice import (
+    AdminNoticeSendSummary,
+    AdminNoticeService,
+)
+from ironsbot.services.messaging.delivery_tasks import DeliveryIntent
 from ironsbot.services.operations.headless_activity import HeadlessOperationTracker
 from ironsbot.services.operations.headless_maintenance import HeadlessMaintenanceEvent
 from tests.test_headless_notice_runtime import build_service
@@ -30,6 +35,38 @@ def test_unsigned_unix_seconds_follow_flash_client_protocol(value: int) -> None:
     assert event.scheduled_at == datetime.fromtimestamp(value, tz=timezone.utc)
 
 
+@pytest.mark.asyncio
+async def test_maintenance_retries_only_unattempted_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime(2026, 10, 19, tzinfo=timezone.utc)
+    service = build_service(now=lambda: now)
+    target = ConversationRef(Platform.ONEBOT, "group", "123")
+    calls: list[tuple[object, str]] = []
+
+    async def send(
+        _self: AdminNoticeService,
+        _text: str,
+        *,
+        intent: DeliveryIntent,
+        **kwargs: object,
+    ) -> AdminNoticeSendSummary:
+        calls.append((kwargs["recipients"], intent.key))
+        await asyncio.sleep(0)
+        return AdminNoticeSendSummary((), (target,), (target,))
+
+    monkeypatch.setattr(AdminNoticeService, "send_feature_notice", send)
+    event = HeadlessMaintenanceEvent(1, now + timedelta(minutes=10))
+    await asyncio.gather(*(service.handle_maintenance_notice(event) for _ in range(5)))
+    await service.handle_maintenance_notice(
+        HeadlessMaintenanceEvent(
+            1, event.scheduled_at.astimezone(timezone(timedelta(hours=8)))
+        )
+    )
+    await service.handle_maintenance_notice(event)
+    assert calls == [(None, calls[0][1]), ((target,), calls[0][1])]
+
+
 def test_notifications_expire_deduplicate_and_allow_updates(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -39,8 +76,9 @@ def test_notifications_expire_deduplicate_and_allow_updates(
 
     async def send(
         _self: AdminNoticeService, message: object, **kwargs: object
-    ) -> None:
+    ) -> AdminNoticeSendSummary:
         sent.append((str(message), kwargs.get("subscription_key")))
+        return AdminNoticeSendSummary((), ())
 
     monkeypatch.setattr(AdminNoticeService, "send_feature_notice", send)
 
@@ -78,8 +116,9 @@ def test_protocol_fixture_reaches_admin_sender_through_game_handler(
 
     async def send(
         _self: AdminNoticeService, message: object, **kwargs: object
-    ) -> None:
+    ) -> AdminNoticeSendSummary:
         sent.append((str(message), kwargs.get("subscription_key")))
+        return AdminNoticeSendSummary((), ())
 
     monkeypatch.setattr(AdminNoticeService, "send_feature_notice", send)
 

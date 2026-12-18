@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime, time, timedelta
+from datetime import datetime, time, timedelta, timezone
 from logging import getLogger
 from typing import TYPE_CHECKING, Any, Protocol, cast
 from zoneinfo import ZoneInfo
@@ -33,7 +33,10 @@ if TYPE_CHECKING:
     from ironsbot.config.models.operations import HeadlessConfig, HeadlessNoticeConfig
     from ironsbot.core.tasks import TaskSpawner
     from ironsbot.services.identity.player_accounts import PlayerAccount
-    from ironsbot.services.messaging.admin_notice import AdminNoticeService
+    from ironsbot.services.messaging.admin_notice import (
+        AdminNoticeRecipient,
+        AdminNoticeService,
+    )
     from ironsbot.services.operations.headless_maintenance import (
         GameRecoveryStore,
         HeadlessGameLoginNotifier,
@@ -228,7 +231,9 @@ class HeadlessService:
         self._state = HeadlessState()
         self._state_lock = asyncio.Lock()
         self._maintenance_lock = asyncio.Lock()
-        self._maintenance_deadlines: set[datetime] = set()
+        self._maintenance_deadlines: dict[
+            datetime, tuple[AdminNoticeRecipient, ...]
+        ] = {}
         self._available = asyncio.Event()
         self._state_listeners: list[HeadlessStateListener] = []
         operations = (
@@ -410,28 +415,36 @@ class HeadlessService:
             return
         async with self._maintenance_lock:
             self._maintenance_deadlines = {
-                value for value in self._maintenance_deadlines if value > now
+                deadline: targets
+                for deadline, targets in self._maintenance_deadlines.items()
+                if deadline > now
             }
-            if scheduled_at in self._maintenance_deadlines:
+            recipients = self._maintenance_deadlines.get(scheduled_at)
+            if recipients == ():
                 return
-            self._maintenance_deadlines.add(scheduled_at)
+            # Reserve before awaiting; only a confirmed non-handoff can reopen once.
+            self._maintenance_deadlines[scheduled_at] = ()
         remaining = int((scheduled_at - now).total_seconds())
         try:
-            await self._admin_notices.send_feature_notice(
+            summary = await self._admin_notices.send_feature_notice(
                 "⚠️ 服务器维护通知\n预计停服时间："
                 f"{scheduled_at.astimezone(LOCAL_TZ):%Y-%m-%d %H:%M:%S}（北京时间）\n"
                 f"剩余时间：{remaining // 60}分{remaining % 60}秒",
                 action_name="headless maintenance notice",
                 subscription_key="seer_maintenance_notice",
-                feature="server_status_query",
+                recipients=recipients,
                 intent=DeliveryIntent(
-                    f"maintenance:{scheduled_at.isoformat()}",
+                    f"maintenance:{scheduled_at.astimezone(timezone.utc).isoformat()}",
                     min(
                         scheduled_at.timestamp(), (now + timedelta(days=1)).timestamp()
                     ),
                     feature="server_status_query",
                 ),
             )
+            if recipients is None and summary.unattempted:
+                async with self._maintenance_lock:
+                    if scheduled_at in self._maintenance_deadlines:
+                        self._maintenance_deadlines[scheduled_at] = summary.unattempted
         except Exception:
             logger.exception("headless maintenance delivery failed")
 
