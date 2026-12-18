@@ -29,10 +29,10 @@ def _group(group_id: int) -> ConversationRef:
 
 
 def test_intent_reply_yes_parser_accepts_short_yes_forms() -> None:
-    assert intent.reply_is_yes(" yes.")
-    assert intent.reply_is_yes("是")
-    assert intent.reply_is_yes("符合\nreason")
-    assert not intent.reply_is_yes("no")
+    assert intent.classify_reply(" yes.")
+    assert intent.classify_reply("是")
+    assert intent.classify_reply("符合\nreason")
+    assert intent.classify_reply("no") is False
 
 
 def test_intent_template_preserves_unknown_fields() -> None:
@@ -97,11 +97,15 @@ def _service(
     action: AiIntentAction,
     *allowed_features: str,
     request_completion: CompletionRequester = _yes_completion,
+    second: AiIntentAction | None = None,
 ) -> AiService:
+    actions = {action.id: action}
+    if second:
+        actions[second.id] = second
     config = configured_ai_config(
         api_key="key",
         memory=False,
-        intent_actions={action.id: action},
+        intent_actions=actions,
     )
     runtime = _runtime(action, *allowed_features)
     return AiService(
@@ -112,6 +116,28 @@ def _service(
         IdentityPrincipalService(),
         FakeAiCompletionClient(config, request_completion),
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply", ["不确定", " ", "no, maybe", "no\nyes", "否。", "NO"])
+async def test_only_explicit_no_advances_to_next_action(reply: str) -> None:
+    calls = []
+    first = _manual_action()
+    second = first.model_copy(update={"id": "next"})
+
+    async def classify(
+        _config: AiConfig, _messages: list[HistoryMessage]
+    ) -> AiResponseResult:
+        calls.append(reply if not calls else "yes")
+        return AiResponseResult(status_code=200, reply=calls[-1])
+
+    service = _service(first, second=second, request_completion=classify)
+    result = await service.classify_intent(
+        "手册", actor=_actor(2), conversation=_group(4)
+    )
+    advance = reply in {"否。", "NO"}
+    assert calls == ([reply, "yes"] if advance else [reply])
+    assert result == (second if advance else None)
 
 
 def test_fire_manual_action_requires_group_feature() -> None:
