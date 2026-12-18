@@ -5,10 +5,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from ironsbot.core.failure_text import safe_platform_message
 from ironsbot.core.outbound import DeliveryFailureKind, SendResult
+from ironsbot.services.error_diagnostics import (
+    MAX_NOTICE_TEXT,
+    DiagnosticFormatter,
+    ErrorDiagnostic,
+)
 from ironsbot.services.messaging.proactive_delivery import ProactiveDeliveryRequest
 
 if TYPE_CHECKING:
@@ -18,12 +25,100 @@ if TYPE_CHECKING:
     from ironsbot.core.platform import BotAccountRef
     from ironsbot.core.tasks import TaskSpawner
     from ironsbot.services.messaging.delivery_tasks import (
+        DeliveryChange,
         DeliveryTaskStore,
         StoredDelivery,
     )
     from ironsbot.services.messaging.proactive_delivery import ProactiveMessageDelivery
 
 logger = logging.getLogger(__name__)
+
+_RESULTS = {
+    "success": "已送达",
+    "retry": "正在重试",
+    "waiting": "等待恢复",
+    "permanent": "失败或已停止",
+    "uncertain": "结果不确定，待确认",
+    "expired": "已过期",
+    "blocked": "等待前序处理，已停止续传",
+}
+
+
+def _change_detail(change: DeliveryChange) -> tuple[str, str]:
+    result = change.result
+    target = change.target
+    identity = result.execution_identity if result else None
+    secrets = (
+        target.id,
+        target.account_id or "",
+        identity.account_id if identity else "",
+    )
+    action = safe_platform_message(change.action, secrets=secrets)
+    if action == "headless maintenance notice":
+        action = "赛尔号停服维护提醒"
+    hours = action.removeprefix("activity ending reminder ").removesuffix("h")
+    if hours.isdecimal() and action == f"activity ending reminder {hours}h":
+        action = f"活动结束提醒（提前{hours}小时）"
+    reason = {
+        "success": "恢复发送成功",
+        "expired": "超过有效期",
+        "blocked": "前序消息未送达",
+    }.get(change.state)
+    if reason is None:
+        code = result.error_code if result else None
+        reason = {
+            "recipient_rejected": "该会话已关闭主动消息接收，停止重试",
+            "current_policy_rejected": "当前策略不允许发送",
+            "current_business_state_rejected": "业务状态已变更",
+            "frozen_media_unavailable": "已保存的媒体不可用",
+        }.get(code or "", code or "未提供错误码")
+        if result and result.error_message and code != "recipient_rejected":
+            reason += "：" + result.error_message
+        reason = safe_platform_message(reason, secrets=secrets)
+    return action, reason
+
+
+def _summary(changes: list[DeliveryChange], diagnostics: DiagnosticFormatter) -> str:
+    counts = Counter(change.state for change in changes)
+    diagnostic = ErrorDiagnostic.background("主动推送恢复", "send")
+    lines = [
+        "主动推送恢复汇总",
+        f"错误编号：{diagnostic.error_id}",
+        "；".join(
+            f"{_RESULTS.get(key, '未知')}：{count}" for key, count in counts.items()
+        ),
+    ]
+    groups: dict[tuple[str, str, str], list[str]] = {}
+    for change in changes:
+        action, reason = _change_detail(change)
+        label = diagnostics.target_label(change.target)
+        identity = change.result.execution_identity if change.result else None
+        logger.info(
+            "Recovery error_id=%s action=%s target=%s bot=%s state=%s reason=%s",
+            diagnostic.error_id,
+            action,
+            label,
+            identity.describe()
+            if identity and identity.account_id.isdecimal()
+            else "未确定",
+            change.state,
+            reason,
+        )
+        groups.setdefault((action, reason, change.state), []).append(
+            label.partition("｜账号：")[0]
+        )
+    for (action, reason, state), labels in groups.items():
+        outcome = _RESULTS.get(state, "未知")
+        lines.append(
+            f"业务：{action}｜原因：{reason}｜处理结果：{outcome}（{len(labels)} 条）"
+        )
+        if state != "success":
+            lines.extend(f"失败目标：{label}" for label in dict.fromkeys(labels))
+    text = "\n".join(lines)
+    if len(text) > MAX_NOTICE_TEXT:
+        suffix = f"\n其余详情见错误编号：{diagnostic.error_id}"
+        return text[: MAX_NOTICE_TEXT - len(suffix)].rsplit("\n", 1)[0] + suffix
+    return text
 
 
 @dataclass(slots=True)
@@ -40,6 +135,7 @@ class ProactiveRecovery:
         None
     )
     _wake: asyncio.Event = field(default_factory=asyncio.Event)
+    diagnostics: DiagnosticFormatter = field(default_factory=DiagnosticFormatter)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _task: asyncio.Task[None] | None = None
     _additional_task: asyncio.Task[None] | None = None
@@ -121,30 +217,10 @@ class ProactiveRecovery:
                     self._recover_additional(),
                     name="push.bilibili-recovery",
                 )
-            counts = self.store.changes()
-            relevant = {
-                key: count
-                for key, count in counts.items()
-                if key not in {"pending", "sending", "superseded"}
-            }
-            if relevant and self.notify is not None:
-                labels = {
-                    "success": "已送达",
-                    "retry": "正在重试",
-                    "waiting": "等待恢复",
-                    "permanent": "失败或已停止",
-                    "uncertain": "结果不确定，待确认",
-                    "expired": "已过期",
-                    "blocked": "等待前序处理，已停止续传",
-                }
+            changes = self.store.changes()
+            if changes and self.notify is not None:
                 try:
-                    await self.notify(
-                        "主动推送恢复汇总\n"
-                        + "\n".join(
-                            f"{labels.get(key, key)}：{count}"
-                            for key, count in relevant.items()
-                        )
-                    )
+                    await self.notify(_summary(changes, self.diagnostics))
                 except Exception:
                     logger.exception("proactive recovery summary failed")
 
