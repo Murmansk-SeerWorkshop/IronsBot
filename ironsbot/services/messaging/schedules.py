@@ -220,8 +220,14 @@ def schedule_override_job_id(
     task_id: str,
     conversation: ConversationRef,
 ) -> str:
+    # Encode identity fields separately so job ID sanitization cannot merge them.
     target_key = "_".join(
-        (conversation.platform.value, conversation.kind, conversation.id)
+        (
+            conversation.platform.value,
+            conversation.kind,
+            (conversation.account_id or "").encode().hex(),
+            conversation.id.encode().hex(),
+        )
     )
     return build_schedule_job_id(prefix, index, f"{task_id}_override_{target_key}")
 
