@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -182,6 +183,31 @@ def test_retry_after_uncertain_creation_does_not_duplicate_issue(
         notifier.notify(REPOSITORY, "test-token")
     assert notifier.notify(REPOSITORY, "test-token") is None
     assert len(api.created) == 1
+
+
+def test_intake_diff_excludes_local_only_files(tmp_path: Path) -> None:
+    def git(*args: str) -> str:
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+
+    git("init", "-b", "main")
+    git("config", "user.name", "Test")
+    git("config", "user.email", "test@example.invalid")
+    git("config", "commit.gpgsign", "false")
+    git("commit", "--allow-empty", "-m", "base")
+    git("branch", "upstream/main")
+    for branch, filename in (("main", "local.txt"), ("upstream/main", "remote.txt")):
+        git("switch", branch)
+        (tmp_path / filename).write_text(filename, encoding="utf-8")
+        git("add", filename)
+        git("commit", "-m", filename)
+    git("switch", "main")
+    path = Path(__file__).resolve().parents[1] / ".github/workflows/sync-upstream.yml"
+    command = next(
+        line.split()
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip().startswith("git diff ")
+    )
+    assert git(*command[1:]) == "A\tremote.txt"
 
 
 def test_workflow_schedule_and_notification_permissions() -> None:
