@@ -18,6 +18,7 @@ from ironsbot.integrations.storage.platform_identity import (
 from ironsbot.integrations.storage.sqlite import (
     SqliteDatabase,
     SqliteMigration,
+    SqliteMigrationError,
     require_sqlite_columns,
 )
 from ironsbot.services.identity_principals import default_conversation_principal
@@ -173,7 +174,7 @@ def _migrate_bili_principals(connection: sqlite3.Connection) -> None:
     connection.execute(_PRINCIPAL_INDEX)
 
 
-def _split_lottery_and_winning_preferences(connection: sqlite3.Connection) -> None:
+def split_lottery_and_winning_preferences(connection: sqlite3.Connection) -> None:
     connection.execute(
         """
         INSERT INTO bili_push_category_preferences (
@@ -211,9 +212,50 @@ _MIGRATIONS = (
         ),
     ),
     SqliteMigration(4, callback=_migrate_bili_principals),
-    SqliteMigration(5, callback=_split_lottery_and_winning_preferences),
+    SqliteMigration(5, callback=split_lottery_and_winning_preferences),
 )
 MIGRATION_NAMESPACE = "bilibili_preferences"
+PREFERENCE_VERSION = _MIGRATIONS[-1].version
+
+
+def validate_preference_schema(connection: sqlite3.Connection) -> None:
+    for spec in (_MODE_MERGE, _CATEGORY_MERGE):
+        columns = connection.execute(f"PRAGMA table_info({spec.table})").fetchall()
+        owner = ("principal_kind", "principal_id")
+        keys = (*owner, *spec.identity_columns)
+        expected = {
+            name: (
+                "INTEGER" if name in {"uid", "muted"} else "TEXT",
+                1,
+                keys.index(name) + 1 if name in keys else 0,
+            )
+            for name in (*owner, *spec.value_columns)
+        }
+        actual = {row[1]: (row[2].upper(), row[3], row[5]) for row in columns}
+        if actual != expected:
+            message = f"{spec.table}: incompatible schema; offline migration required"
+            raise SqliteMigrationError(message)
+
+
+class _PreferenceDatabase(SqliteDatabase):
+    def _current_migration_version(self, connection: sqlite3.Connection) -> int:
+        metadata = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='ironsbot_schema_migrations'"
+        ).fetchone()
+        row = metadata and connection.execute(
+            "SELECT version FROM ironsbot_schema_migrations WHERE namespace=?",
+            (MIGRATION_NAMESPACE,),
+        ).fetchone()
+        if row and row[0] == PREFERENCE_VERSION:
+            validate_preference_schema(connection)
+            return PREFERENCE_VERSION
+        if row or connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE lower(name) IN "
+            "('bili_push_preferences','bili_push_category_preferences')"
+        ).fetchone():
+            message = "Bilibili preferences require offline migration"
+            raise SqliteMigrationError(message)
+        return 0
 
 
 class SqliteBiliPushPreferenceStore:
@@ -227,7 +269,7 @@ class SqliteBiliPushPreferenceStore:
             [ConversationRef], ConversationPrincipal
         ] = default_conversation_principal,
     ) -> None:
-        self._database = SqliteDatabase(
+        self._database = _PreferenceDatabase(
             path,
             migrations=_MIGRATIONS,
             migration_namespace=MIGRATION_NAMESPACE,

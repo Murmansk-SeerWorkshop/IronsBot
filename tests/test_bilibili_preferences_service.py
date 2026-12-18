@@ -5,8 +5,11 @@ import pytest
 
 from ironsbot.core.platform import ConversationRef, Platform
 from ironsbot.integrations.storage.bilibili_preferences import (
+    _MIGRATIONS,
+    MIGRATION_NAMESPACE,
     SqliteBiliPushPreferenceStore,
 )
+from ironsbot.integrations.storage.sqlite import SqliteDatabase, SqliteMigrationError
 from ironsbot.services.bilibili.preferences import (
     bili_push_subscription_key,
     normalize_push_mode_text,
@@ -130,6 +133,32 @@ def test_bili_preferences_merge_by_group_principal_and_latest_update(
         assert connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
 
 
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "DROP TABLE bili_push_category_preferences",
+        "ALTER TABLE bili_push_preferences DROP COLUMN mode",
+        "UPDATE ironsbot_schema_migrations SET version=4",
+        "UPDATE ironsbot_schema_migrations SET version=0",
+        "DELETE FROM ironsbot_schema_migrations",
+    ],
+)
+def test_invalid_existing_store_is_not_repaired_at_runtime(
+    tmp_path: Path, damage: str
+) -> None:
+    path = tmp_path / "preferences.sqlite"
+    store = SqliteBiliPushPreferenceStore(path)
+    group = _official_group("app", "group")
+    store.set_mode(group, 123456, "full")
+    with sqlite3.connect(path) as connection:
+        connection.execute(damage)
+        connection.commit()
+        before = list(connection.iterdump())
+        with pytest.raises(SqliteMigrationError, match="offline"):
+            store.set_mode(group, 123456, "link")
+        assert list(connection.iterdump()) == before
+
+
 @pytest.mark.parametrize("conflict", [False, True])
 def test_v3_bili_preferences_migrate_to_principal_ownership(
     tmp_path: Path, *, conflict: bool
@@ -195,19 +224,26 @@ def test_v3_bili_preferences_migrate_to_principal_ownership(
     store = SqliteBiliPushPreferenceStore(path)
     conversation = ConversationRef(Platform.ONEBOT, "group", "1001")
 
+    with pytest.raises(SqliteMigrationError, match="offline"):
+        store.get_mode(conversation, 123456)
+    offline = SqliteDatabase(
+        path, migrations=_MIGRATIONS, migration_namespace=MIGRATION_NAMESPACE
+    )
     if conflict:
         with sqlite3.connect(path) as connection:
             connection.execute(
                 "INSERT INTO bili_push_preferences VALUES "
                 "('onebot','other','group','1001',123456,'link','old')"
             )
-        with pytest.raises(sqlite3.IntegrityError):
-            store.get_mode(conversation, 123456)
+        with pytest.raises(sqlite3.IntegrityError), offline.connect():
+            pytest.fail("conflicting ownership must not migrate")
         with sqlite3.connect(path) as connection:
             assert connection.execute(
                 "SELECT mode FROM bili_push_preferences ORDER BY 1"
             ).fetchall() == [("full",), ("link",)]
         return
+    with offline.connect():
+        pass
     assert store.get_mode(conversation, 123456) == "full"
     assert store.category_muted(conversation, 123456, "lottery") is True
     assert store.category_muted(conversation, 123456, "winning") is True

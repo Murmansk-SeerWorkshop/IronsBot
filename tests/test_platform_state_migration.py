@@ -516,6 +516,37 @@ def test_platform_state_migration_dry_run_is_read_only(tmp_path: Path) -> None:
     assert not list(data_root.glob("platform-identity-migration-backups/*"))
 
 
+@pytest.mark.parametrize("version", [3, 4])
+def test_marked_preferences_upgrade_only_offline(tmp_path: Path, version: int) -> None:
+    _seed_legacy_platform_state(tmp_path)
+    migrate_platform_state_identities(data_root=tmp_path, apply=True)
+    path = tmp_path / "state/qq_state.sqlite"
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "DELETE FROM bili_push_category_preferences WHERE category='winning'"
+        )
+        db.execute(
+            "UPDATE ironsbot_schema_migrations SET version=? "
+            "WHERE namespace='bilibili_preferences'",
+            (version,),
+        )
+        db.execute("CREATE TABLE unrelated (value TEXT)")
+        db.execute("INSERT INTO unrelated VALUES ('keep')")
+    db.close()
+    before = path.read_bytes()
+    preview = migrate_platform_state_identities(data_root=tmp_path)
+    assert not preview.already_migrated and path.read_bytes() == before
+    result = migrate_platform_state_identities(data_root=tmp_path, apply=True)
+    assert result.applied and result.backup_path
+    assert result.migrated_rows == preview.migrated_rows
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT * FROM unrelated").fetchall() == [("keep",)]
+        assert db.execute(
+            "SELECT category FROM bili_push_category_preferences ORDER BY category"
+        ).fetchall() == [("lottery",), ("winning",)]
+    assert migrate_platform_state_identities(data_root=tmp_path).already_migrated
+
+
 def test_platform_state_migration_accepts_an_empty_data_root(tmp_path: Path) -> None:
     result = migrate_platform_state_identities(data_root=tmp_path / "data")
 
@@ -573,6 +604,7 @@ def test_platform_state_migration_converts_all_identity_shapes(tmp_path: Path) -
                    conversation_platform, conversation_account_id,
                    conversation_kind, conversation_id, uid, category, muted
             FROM bili_push_category_preferences
+            ORDER BY category
             """
         ).fetchall() == [
             (
@@ -585,7 +617,8 @@ def test_platform_state_migration_converts_all_identity_shapes(tmp_path: Path) -
                 123,
                 "lottery",
                 1,
-            )
+            ),
+            ("qq_group", "2001", "onebot", "", "group", "2001", 123, "winning", 1),
         ]
         assert connection.execute(
             """
