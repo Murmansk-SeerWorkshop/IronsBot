@@ -219,9 +219,14 @@ async def fetch_rank_score_segment(  # noqa: C901, PLR0912, PLR0913, PLR0915
         page_starts = sorted({deps.rank_page_start(index) for index in sample_indexes})
 
     max_pages = deps.score_search_tie_page_limit()
-    if sample_indexes is None and len(page_starts) > max_pages:
+    if len(page_starts) > max_pages:
         result.truncated = True
-    fetched_pages = 0
+        # Preserve both ends in ascending order, including full scans for exclusions.
+        tail = max_pages // 2
+        page_starts = [
+            *page_starts[: max_pages - tail],
+            *page_starts[len(page_starts) - tail :],
+        ]
     sequence = RankPageSequence()
 
     async def fetch_sample(page_start: int) -> RankPageResult:
@@ -235,14 +240,9 @@ async def fetch_rank_score_segment(  # noqa: C901, PLR0912, PLR0913, PLR0915
         )
 
     async for page_start, page_result in ordered_page_batches(
-        list(page_starts)[:max_pages], fetch_sample, deps.parallelism, phase="score_tie"
+        list(page_starts), fetch_sample, deps.parallelism, phase="score_tie"
     ):
-        if sample_indexes is None and fetched_pages >= max_pages:
-            result.truncated = True
-            break
-
         observation.include(page_result.fetched_at)
-        fetched_pages += 1
         validate_score_sample(
             page_result,
             start=page_start,

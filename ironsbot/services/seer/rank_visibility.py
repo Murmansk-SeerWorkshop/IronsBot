@@ -107,13 +107,11 @@ class RankVisibility:
             )
             if self.excluded_ids and result.truncated:
                 count = len(result.items)
-                if result.items:
-                    first, last = (
-                        result.items[0].rank_index,
-                        result.items[-1].rank_index,
-                    )
-            result.start_rank = first + 1 if count else None
-            result.end_rank = last + 1 if count else None
+                result.start_rank = None
+                result.end_rank = None
+            else:
+                result.start_rank = first + 1 if count else None
+                result.end_rank = last + 1 if count else None
             result.total_count = count
         for gap in (result.higher_gap, result.lower_gap):
             if gap is None:
