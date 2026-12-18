@@ -60,12 +60,8 @@ def test_empty_user_file_inherits_pre_migration_defaults(tmp_path: Path) -> None
     }
     bili["live_socket"] = {
         "enabled": False,
-        "uids": [],
-        "healthy_poll_seconds": 600,
         "heartbeat_seconds": 30,
         "reconnect_seconds": [5, 15, 30, 60, 120],
-        "trial_uid": None,
-        "trial_start": None,
     }
     path = tmp_path / "ironsbot.toml"
     path.touch()

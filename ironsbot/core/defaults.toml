@@ -756,8 +756,6 @@ max_pages = 5
 
 [bilibili.live_socket]
 enabled = false
-uids = []
-healthy_poll_seconds = 600
 heartbeat_seconds = 30
 reconnect_seconds = [
     5,

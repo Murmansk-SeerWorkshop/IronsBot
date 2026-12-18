@@ -419,12 +419,6 @@ class BiliLiveSocketConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", validate_default=True)
 
     enabled: bool = default_value("bilibili.live_socket.enabled")
-    uids: list[_Positive] = Field(
-        default_factory=lambda: default_value("bilibili.live_socket.uids")
-    )
-    healthy_poll_seconds: _Positive = default_value(
-        "bilibili.live_socket.healthy_poll_seconds"
-    )
     heartbeat_seconds: _Positive = default_value(
         "bilibili.live_socket.heartbeat_seconds"
     )
@@ -432,26 +426,6 @@ class BiliLiveSocketConfig(BaseModel):
         default_factory=lambda: default_value("bilibili.live_socket.reconnect_seconds"),
         min_length=1,
     )
-    trial_uid: _Positive | None = None
-    trial_start: datetime | None = None
-
-    @model_validator(mode="after")
-    def check_scope(self) -> BiliLiveSocketConfig:
-        if (self.trial_uid is None) != (self.trial_start is None):
-            msg = "bilibili.live_socket requires trial_uid and trial_start together"
-            raise ValueError(msg)
-        if self.trial_start is not None and (
-            self.uids or self.trial_start.utcoffset() is None
-        ):
-            msg = "A live trial requires a timezone and cannot include permanent UIDs"
-            raise ValueError(msg)
-        if self.enabled and not self.uids and self.trial_uid is None:
-            msg = "Enabled live sockets require explicit UIDs or a timed trial"
-            raise ValueError(msg)
-        if len(self.uids) != len(set(self.uids)):
-            msg = "Duplicate bilibili.live_socket.uids"
-            raise ValueError(msg)
-        return self
 
 
 class BiliConfig(BaseModel):

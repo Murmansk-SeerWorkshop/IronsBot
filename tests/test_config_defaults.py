@@ -353,8 +353,7 @@ def test_unsafe_or_invalid_templates_fail_before_use(
         "bilibili.edits.limit_per_uid = 0",
         "bilibili.edits.uids = {abc={}}",
         "bilibili.detail_backoff.cooldown_seconds = []",
-        "bilibili.live_socket.trial_uid = 123",
-        "bilibili.live_socket.enabled = true",
+        "bilibili.live_socket.heartbeat_seconds = 0",
     ],
 )
 def test_bad_overrides_are_not_replaced(tmp_path: Path, text: str) -> None:
