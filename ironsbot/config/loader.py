@@ -194,6 +194,8 @@ def _inject_onebot_transport_settings(
         raise ValueError(msg)
     for env_name, path in _ONEBOT_ENV_PATHS:
         if (value := env.get(env_name)) is not None:
+            if env_name.startswith("ONEBOT_") and not value.strip():
+                continue
             _set_environment_override(data, path=path, value=value)
 
     for env_name, path in _ONEBOT_JSON_ENV_PATHS:
