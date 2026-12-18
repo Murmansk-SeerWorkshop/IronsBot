@@ -31,6 +31,7 @@ from ironsbot.services.seer.rank_queries import (
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+    from pathlib import Path
 
     from ironsbot.services.operations.headless import HeadlessService
     from ironsbot.services.seer.local_rank import LocalRankService
@@ -352,10 +353,22 @@ async def test_rank_player_query_rejects_invalid_player_id_before_headless() -> 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "actor",
+    [
+        ActorRef(Platform.ONEBOT, "10001"),
+        ActorRef(Platform.QQ_OFFICIAL, "openid", account_id="app"),
+    ],
+)
 async def test_prepared_rank_player_query_records_quota_after_delivery(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, actor: ActorRef
 ) -> None:
+    from ironsbot.integrations.storage.player_bindings import SqlitePlayerBindingStore
+    from tests.test_seer_player_query_limits import _quota
+
     service = _query_service(FakeLocalRank(), FakeDisplay())
+    quotas = _quota(tmp_path, SqlitePlayerBindingStore(tmp_path / "bindings.sqlite"))
+    monkeypatch.setattr(service, "_quotas", quotas)
     lookup = RankLookupResult(
         title="成就点数",
         score_name="点",
@@ -363,21 +376,35 @@ async def test_prepared_rank_player_query_records_quota_after_delivery(
         queried=True,
     )
     lookup.cost.page_starts.append(1)
-    monkeypatch.setattr(
-        service,
-        "_run_headless_request",
-        AsyncMock(return_value=RankPlayerQueryResult("result", lookup)),
-    )
-    record = Mock()
-    monkeypatch.setattr(service, "_record_successful_player_quota", record)
+    run = AsyncMock(return_value=RankPlayerQueryResult("result", lookup))
+    monkeypatch.setattr(service, "_run_headless_request", run)
     command = RankPlayerCommand(rank_key="成就点数", player_id=123456)
-
-    prepared = await service.prepare_player(command)
-
+    prepared = await service.prepare_player(command, actor=actor)
     assert prepared.message == "result"
-    record.assert_not_called()
+    for other in (command, RankPlayerCommand("图鉴积分", 654321)):
+        denied = await service.prepare_player(other, actor=actor)
+        assert not denied.request_succeeded
+    run.assert_awaited_once()
+    assert not quotas.check(actor=actor, player_id=123456, action_key="player").allowed
+    assert not quotas.consume(
+        actor=actor, player_id=123456, action_key="lineup"
+    ).allowed
+    prepared.finished()
+    assert quotas.check(actor=actor, player_id=123456, action_key="player").allowed
+    run.side_effect = TimeoutError
+    failed = await service.prepare_player(command, actor=actor)
+    assert not failed.request_succeeded
+    run.side_effect = None
+    prepared = await service.prepare_player(command, actor=actor)
+    assert prepared.message == "result"
+    assert quotas.check(
+        actor=actor, player_id=123456, action_key="rank:成就点数", include_pending=False
+    ).allowed
     prepared.delivered()
-    record.assert_called_once_with(command, None)
+    prepared.finished()
+    assert not quotas.check(
+        actor=actor, player_id=123456, action_key="rank:成就点数"
+    ).allowed
 
 
 def test_rank_display_limit_is_validated_and_saved_by_service() -> None:

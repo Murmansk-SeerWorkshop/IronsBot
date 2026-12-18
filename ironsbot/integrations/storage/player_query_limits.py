@@ -85,6 +85,20 @@ class SqlitePlayerQueryLimitStore:
             migration_namespace=MIGRATION_NAMESPACE,
         )
         self._principal_for = principal_for
+        self._pruned_on: date | None = None
+
+    def principal_for(self, actor: ActorRef) -> ActorPrincipal:
+        return self._principal_for(actor)
+
+    def prune_before(self, local_date: date) -> None:
+        if self._pruned_on is not None and self._pruned_on >= local_date:
+            return
+        with self._database.connect() as conn:
+            conn.execute(
+                "DELETE FROM player_query_usage WHERE local_date < ?",
+                (local_date.isoformat(),),
+            )
+        self._pruned_on = local_date
 
     def status(  # noqa: PLR0913
         self,

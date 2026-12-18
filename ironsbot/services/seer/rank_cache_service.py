@@ -17,6 +17,7 @@ from ironsbot.services.seer.rank_visibility import (
 from ironsbot.services.seer.rank_visibility_cache import CachedRankVisibility
 
 if TYPE_CHECKING:
+    from ironsbot.config.models.seer import RankQueryConfig
     from ironsbot.services.seer.rank_exclusions import RankExclusionPolicy
     from ironsbot.services.seer.rank_models import (
         RankLookupResult,
@@ -27,6 +28,9 @@ if TYPE_CHECKING:
 
 
 class _RankCacheQueryHost(Protocol):
+    @property
+    def config(self) -> RankQueryConfig: ...
+
     @property
     def cache(self) -> Any: ...
 
@@ -87,10 +91,13 @@ class RankCacheQueryMixin:
         search_limit: int | None = None,
         start_index: int = 0,
         sample_limit: int | None = None,
+        allow_stale: bool = False,
     ) -> RankScoreSearchResult | None:
         """Read a complete score segment from cache without a game session."""
 
-        query = CachedRankVisibility(self, rank_key=rank_key, key=key, sub_key=sub_key)
+        query = CachedRankVisibility(
+            self, rank_key=rank_key, key=key, sub_key=sub_key, allow_stale=allow_stale
+        )
         result = fetch_cached_score_segment(
             self.cache,
             key=key,
@@ -108,6 +115,7 @@ class RankCacheQueryMixin:
             page_start=self.page_start,
             tie_page_limit=self._tie_page_limit(),
             excluded_user_ids=frozenset(),
+            allow_stale=allow_stale,
         )
         if result is None:
             return None
@@ -152,7 +160,8 @@ class RankCacheQueryMixin:
             title=title,
             score_name=score_name,
             search_limit=limit,
-            allow_stale=not (
+            allow_stale=self.config.allow_stale_cache
+            and not (
                 uses_filtered_prefix(rank_key)
                 and self.exclusion_policy.excluded_user_ids(rank_key)
             ),

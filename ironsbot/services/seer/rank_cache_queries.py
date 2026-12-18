@@ -5,6 +5,15 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from ironsbot.services.seer.rank_list_formatting import timestamp_text
+from ironsbot.services.seer.rank_list_global_messages import format_global_rank_message
+from ironsbot.services.seer.rank_list_models import (
+    RankListCommand,
+    RankListPreparedReply,
+)
+from ironsbot.services.seer.rank_list_score_messages import (
+    format_global_rank_score_message,
+)
 from ironsbot.services.seer.rank_models import (
     RankLookupCost,
     RankLookupResult,
@@ -24,7 +33,79 @@ from ironsbot.services.seer.rank_visibility import EXCLUSION_PREFIX_SIZE
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection
 
+    from ironsbot.services.seer.rank import RankService
+    from ironsbot.services.seer.rank_list_models import RankScoreCommand
     from ironsbot.services.seer.rank_page_cache_models import CachedRankLookup
+
+
+def quota_cache_reply(
+    rank: RankService, command: RankListCommand | RankScoreCommand, display_limit: int
+) -> RankListPreparedReply:
+    unavailable = RankListPreparedReply(
+        "今日榜单实时额度已用完或正在使用，暂无完整缓存。", request_succeeded=False
+    )
+    spec = rank.get_spec(command.rank_key)
+    if rank.spec_needs_sub_key(spec):
+        return unavailable
+    if isinstance(command, RankListCommand):
+        window = rank.cached_visible_range_result(
+            rank_key=command.rank_key,
+            key=spec.key,
+            sub_key=spec.sub_key,
+            start_rank=command.start_rank,
+            count=command.limit,
+            allow_stale=rank.config.allow_stale_cache,
+        )
+        if (
+            window is None
+            or window.fetched_at is None
+            or window.incomplete_reason
+            or len(window.items) != command.limit
+        ):
+            return unavailable
+        message = format_global_rank_message(
+            spec,
+            window.items,
+            timestamp=timestamp_text(window.fetched_at),
+            start_rank=command.start_rank,
+            requested_count=command.limit,
+            ranks=window.ranks,
+        )
+    else:
+        if spec.score_format == "completion_time":
+            return unavailable
+        limit = display_limit
+        segment = rank.cached_score_segment(
+            rank_key=command.rank_key,
+            key=spec.key,
+            sub_key=spec.sub_key,
+            title=spec.title,
+            score_name=spec.unit,
+            target_score=command.score,
+            sample_limit=limit,
+            allow_stale=rank.config.allow_stale_cache,
+        )
+        if (
+            segment is None
+            or segment.fetched_at is None
+            or not segment.queried
+            or segment.truncated
+            or segment.budget_exhausted
+            or not (segment.items or segment.boundary_score is not None)
+        ):
+            return unavailable
+        message = format_global_rank_score_message(
+            spec,
+            segment,
+            timestamp=timestamp_text(segment.fetched_at),
+            display_limit=limit,
+        )
+        if not segment.items:
+            message += f"\n缓存截至{timestamp_text(segment.fetched_at)}。"
+    return RankListPreparedReply(
+        "今日榜单实时额度已用完或正在使用，以下为历史缓存。\n" + message,
+        request_succeeded=False,
+    )
 
 
 def fetch_cached_score_segment(  # noqa: C901, PLR0911, PLR0912, PLR0913
@@ -42,6 +123,7 @@ def fetch_cached_score_segment(  # noqa: C901, PLR0911, PLR0912, PLR0913
     page_start: Callable[[int], int],
     tie_page_limit: int,
     excluded_user_ids: Collection[int],
+    allow_stale: bool = False,
 ) -> RankScoreSearchResult | None:
     """Return a proved score segment from complete cached pages only."""
 
@@ -69,16 +151,18 @@ def fetch_cached_score_segment(  # noqa: C901, PLR0911, PLR0912, PLR0913
         if aligned < page_start(start_index) or aligned >= end_index:
             return None
         if aligned not in pages:
-            cached = _cached_page(
-                cache,
+            cached = cache.page(
                 key=key,
                 sub_key=sub_key,
                 start=aligned,
-                page_size=page_size,
+                end=aligned + page_size - 1,
+                allow_stale=allow_stale,
             )
             if cached is None:
                 return None
-            pages[aligned] = cached
+            pages[aligned] = RankPageResult(
+                list(cached.items), float(cached.fetched_at), from_cache=True
+            )
         return pages[aligned]
 
     first_page = read_page(candidate_starts[0])
@@ -218,7 +302,7 @@ def cached_player_lookup(  # noqa: PLR0913
         sub_key=sub_key,
         user_id=user_id,
         minimum_limit=search_limit,
-        allow_stale=True,
+        allow_stale=allow_stale,
     )
     if miss is None:
         return None
@@ -229,30 +313,6 @@ def cached_player_lookup(  # noqa: PLR0913
         fetched_at=miss.fetched_at,
         queried=True,
         cost=RankLookupCost(cache_page_hits=1),
-    )
-
-
-def _cached_page(
-    cache: Any,
-    *,
-    key: int,
-    sub_key: int,
-    start: int,
-    page_size: int,
-) -> RankPageResult | None:
-    cached = cache.page(
-        key=key,
-        sub_key=sub_key,
-        start=start,
-        end=start + page_size - 1,
-        allow_stale=False,
-    )
-    if cached is None:
-        return None
-    return RankPageResult(
-        items=list(cached.items),
-        fetched_at=float(cached.fetched_at),
-        from_cache=True,
     )
 
 
