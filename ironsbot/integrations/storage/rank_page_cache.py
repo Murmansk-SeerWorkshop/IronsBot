@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from ironsbot.core.time import observation_age
 from ironsbot.integrations.storage.sqlite import SqliteDatabase, SqliteMigration
-from ironsbot.services.seer.rank_models import RankEntry
+from ironsbot.services.seer.rank_models import RankEntry, RankPageWrite
 from ironsbot.services.seer.rank_page_cache_models import (
     CachedRankLookup,
     CachedRankMiss,
@@ -455,16 +455,16 @@ class SqliteRankPageCache:
         end: int,
         items: Sequence[object],
         fetched_at: float | None = None,
-    ) -> None:
+    ) -> RankPageWrite:
         if not self.enabled:
-            return
+            return RankPageWrite.DISABLED
         current_time = time.time()
         timestamp = current_time if fetched_at is None else fetched_at
         if observation_age(timestamp, at=current_time) is None:
             _LOGGER.warning(
                 "ignoring rank page with invalid observation time: %s", timestamp
             )
-            return
+            return RankPageWrite.INVALID
         normalized = [
             (
                 start + position,
@@ -528,7 +528,7 @@ class SqliteRankPageCache:
                         end,
                         timestamp,
                     )
-                    return
+                    return RankPageWrite.SUPERSEDED
                 self._remove_overlaps(
                     conn,
                     key=key,
@@ -644,8 +644,11 @@ class SqliteRankPageCache:
                         for rank_index, user_id, nick, score in normalized
                     ],
                 )
-        except sqlite3.Error as error:
+        except (sqlite3.Error, OSError) as error:
             _LOGGER.warning("failed to write Seer rank page cache: %s", error)
+            return RankPageWrite.FAILED
+        # The connection context commits on exit, including deferred failures.
+        return RankPageWrite.SAVED
 
     def save_miss(
         self,

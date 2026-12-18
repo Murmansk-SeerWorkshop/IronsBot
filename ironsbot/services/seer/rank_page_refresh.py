@@ -17,6 +17,7 @@ from ironsbot.services.operations.headless_errors import (
 from ironsbot.services.seer.player_request_protection import (
     PlayerRequestPausedError,
 )
+from ironsbot.services.seer.rank_models import RankPageWrite
 from ironsbot.services.seer.rank_page_refresh_models import (
     RankPageRefreshFailure,
     RankPageRefreshResult,
@@ -42,6 +43,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 RANK_PAGE_REFRESH_BACKOFF_SECONDS = 300.0
+
+
+class RankPageRefreshIncompleteError(ValueError):
+    """The source replied, but the requested cache page was not confirmed."""
 
 
 def _is_rank_page_refresh_connection_error(error: Exception) -> bool:
@@ -244,14 +249,28 @@ class RankPageRefreshService:
                 source=action_name,
                 background=background,
             ):
-                await self.rank.fetch_range(
+                expected = target.raw_end - target.raw_start + 1
+                page = await self.rank.fetch_range_result(
                     active_game,
                     key=target.spec.key,
                     sub_key=target.spec.sub_key,
                     start=target.raw_start,
-                    count=target.raw_end - target.raw_start + 1,
+                    count=expected,
                     use_cache=False,
                 )
+                problems: list[str] = []
+                if len(page.items) != expected:
+                    problems.append(f"页面不完整：{len(page.items)}/{expected} 条")
+                failure = page.write_failure
+                if failure is not None:
+                    problems.append(failure.reason)
+                elif (
+                    page.page_writes.get((target.raw_start, target.raw_end))
+                    is not RankPageWrite.SAVED
+                ):
+                    problems.append("实际写入区间与目标缓存页不一致")
+                if problems:
+                    raise RankPageRefreshIncompleteError("；".join(problems))
             return getattr(active_game, "user_id", None)
 
         if self.requests is None:

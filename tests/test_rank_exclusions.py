@@ -12,7 +12,7 @@ from ironsbot.core.rank_exclusions import (
 )
 from ironsbot.services.seer.rank import RankService
 from ironsbot.services.seer.rank_exclusions import RankExclusionPolicy
-from ironsbot.services.seer.rank_models import RankEntry
+from ironsbot.services.seer.rank_models import RankEntry, RankPageWrite
 
 if TYPE_CHECKING:
     from ironsbot.services.operations.headless import HeadlessGame
@@ -52,8 +52,9 @@ class FakeRankCache:
         start: int,
         end: int,
         **_kwargs: object,
-    ) -> None:
+    ) -> RankPageWrite:
         self.saved.append((key, sub_key, start, end))
+        return RankPageWrite.SAVED
 
 
 def _rank(entries: list[RankEntry]) -> RankService:
