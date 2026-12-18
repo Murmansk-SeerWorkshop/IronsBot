@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 from __future__ import annotations
 
-import asyncio
 import logging
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
@@ -12,6 +11,11 @@ from ironsbot.core.semantic_requests import (
     SemanticRequest,
     SemanticRequestSource,
     SemanticTarget,
+)
+from ironsbot.services.operations.game_query import (
+    GAME_UNAVAILABLE,
+    MAINTENANCE,
+    maintenance_active,
 )
 from ironsbot.services.operations.headless_errors import (
     DisconnectedError,
@@ -37,6 +41,7 @@ from ironsbot.services.seer.player_query_limits import (
     PlayerQueryQuotaExceededError,
 )
 from ironsbot.services.seer.player_request_protection import (
+    PlayerRequestBusyError,
     player_request_protection_message,
 )
 from ironsbot.services.seer.player_service_models import (
@@ -169,7 +174,7 @@ class PlayerService(PlayerAccountPolicyMixin):
             return fallback() or PlayerQueryResult(message=error.message)
         except PLAYER_REQUEST_ERRORS as error:
             return fallback() or PlayerQueryResult(
-                message=player_request_protection_message(error)
+                message=self._protection_error(error)
             )
         if result.pending is None:
             return fallback() or result
@@ -319,14 +324,12 @@ class PlayerService(PlayerAccountPolicyMixin):
         except PlayerQueryQuotaExceededError as error:
             return QueryReply(text=error.message, complete=False)
         except PLAYER_REQUEST_ERRORS as error:
+            return QueryReply(text=self._protection_error(error), complete=False)
+        except GAME_UNAVAILABLE as error:
             return QueryReply(
-                text=player_request_protection_message(error), complete=False
+                text=self._unavailable_error(player_id, error), complete=False
             )
-        except (TimeoutError, asyncio.TimeoutError):
-            return QueryReply(
-                text=player_query_timeout_message(player_id), complete=False
-            )
-        except (SocketRecvError, NotLoggedInError, DisconnectedError) as error:
+        except SocketRecvError as error:
             return QueryReply(text=self.format_error(player_id, error), complete=False)
         except Exception as error:  # noqa: BLE001
             return QueryReply(
@@ -396,6 +399,22 @@ class PlayerService(PlayerAccountPolicyMixin):
         )
         return message
 
+    def _protection_error(self, error: Exception) -> str:
+        if not isinstance(error, PlayerRequestBusyError) and maintenance_active(
+            self._headless
+        ):
+            return MAINTENANCE
+        return player_request_protection_message(error)
+
+    def _unavailable_error(self, player_id: int, error: Exception) -> str:
+        if maintenance_active(self._headless):
+            return MAINTENANCE
+        if isinstance(error, TimeoutError):
+            return player_query_timeout_message(player_id)
+        if isinstance(error, (NotLoggedInError, DisconnectedError)):
+            return self.format_error(player_id, error)
+        return player_query_failure_message(player_id, error)
+
     def format_error(self, player_id: int, error: PlayerError) -> str:
         return format_player_query_error(player_id, error, self._error_message)
 
@@ -420,14 +439,12 @@ class PlayerService(PlayerAccountPolicyMixin):
                 user_id=int(game.user_id),
             )
             return PlayerQueryResult(pending=pending)
-        except (TimeoutError, asyncio.TimeoutError):
-            return PlayerQueryResult(message=player_query_timeout_message(player_id))
-        except (SocketRecvError, NotLoggedInError, DisconnectedError) as error:
+        except GAME_UNAVAILABLE as error:
+            message = self._unavailable_error(player_id, error)
             if isinstance(error, (NotLoggedInError, DisconnectedError)):
-                await self._headless.mark_unavailable(
-                    str(error),
-                    source=source,
-                )
+                await self._headless.mark_unavailable(str(error), source=source)
+            return PlayerQueryResult(message=message)
+        except SocketRecvError as error:
             return PlayerQueryResult(message=self.format_error(player_id, error))
         except Exception as error:
             logger.exception(

@@ -908,6 +908,41 @@ async def test_lucky_skin_sender_uses_typed_private_delivery(tmp_path: Path) -> 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "code", "eligible"),
+    [
+        (DeliveryFailureKind.UNCERTAIN, "unknown", False),
+        (DeliveryFailureKind.TRANSPORT_UNAVAILABLE, "delivery_pending", False),
+        (DeliveryFailureKind.TRANSPORT_UNAVAILABLE, "unavailable", True),
+        (DeliveryFailureKind.PERMANENT, "denied", False),
+    ],
+)
+async def test_admin_notice_only_reopens_definite_non_handoff(
+    kind: DeliveryFailureKind, code: str, *, eligible: bool
+) -> None:
+    delivery, messenger, _ = _delivery()
+    messenger.scripted_results.extend(
+        [
+            SendResult(delivered=True, message_id="1"),
+            SendResult(
+                delivered=False, attempted=False, failure_kind=kind, error_code=code
+            ),
+        ]
+    )
+    result = await OutboundAdminNoticeSender(delivery).send_admin_notice(
+        OutboundMessage.from_text("maintenance"),
+        private_actors=(ACTOR,),
+        group_conversations=(GROUP,),
+        subscription_key="admin_notice",
+        action_name="maintenance",
+        interval_seconds=0,
+    )
+    assert result.succeeded == (ACTOR,)
+    assert result.failed == (GROUP,)
+    assert result.unattempted == ((GROUP,) if eligible else ())
+
+
+@pytest.mark.asyncio
 async def test_admin_notice_sender_maps_summary_to_original_recipients(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

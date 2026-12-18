@@ -25,6 +25,7 @@ AdminNoticeRecipient: TypeAlias = ActorRef | ConversationRef
 class AdminNoticeSendSummary:
     succeeded: tuple[AdminNoticeRecipient, ...]
     failed: tuple[AdminNoticeRecipient, ...]
+    unattempted: tuple[AdminNoticeRecipient, ...] = ()
 
 
 class AdminNoticeSender(Protocol):
@@ -63,15 +64,23 @@ class AdminNoticeService:
         self,
         text: str,
         *,
-        feature: str,
         subscription_key: str,
         action_name: str,
         intent: DeliveryIntent,
+        recipients: tuple[AdminNoticeRecipient, ...] | None = None,
     ) -> AdminNoticeSendSummary:
         return await self.sender.send_admin_notice(
             OutboundMessage.from_text(text),
-            private_actors=tuple(self.features.private_actors_for_feature(feature)),
-            group_conversations=tuple(self.features.conversations_for_feature(feature)),
+            private_actors=tuple(
+                actor
+                for actor in self.features.private_actors_for_feature(intent.feature)
+                if recipients is None or actor in recipients
+            ),
+            group_conversations=tuple(
+                group
+                for group in self.features.conversations_for_feature(intent.feature)
+                if recipients is None or group in recipients
+            ),
             subscription_key=subscription_key,
             action_name=action_name,
             interval_seconds=0,

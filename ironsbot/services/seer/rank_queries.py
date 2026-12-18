@@ -13,6 +13,11 @@ from ironsbot.core.semantic_requests import (
     SemanticRequestSource,
     SemanticTarget,
 )
+from ironsbot.services.operations.game_query import (
+    GAME_UNAVAILABLE,
+    MAINTENANCE,
+    maintenance_active,
+)
 from ironsbot.services.operations.headless_errors import (
     DisconnectedError,
     NotLoggedInError,
@@ -36,7 +41,10 @@ from ironsbot.services.seer.player_request_protection import (
     player_request_protection_message,
 )
 from ironsbot.services.seer.query_work import QueryWorkMeter, query_work_scope
-from ironsbot.services.seer.rank_cache_queries import quota_cache_reply
+from ironsbot.services.seer.rank_cache_queries import (
+    offline_range_reply,
+    quota_cache_reply,
+)
 from ironsbot.services.seer.rank_list_formatting import timestamp_text
 from ironsbot.services.seer.rank_list_global_messages import (
     format_global_rank_message,
@@ -214,18 +222,8 @@ class RankQueryService:
                 label="榜单查询",
                 conversation=conversation,
             )
-        except (
-            NotLoggedInError,
-            DisconnectedError,
-            ConnectionError,
-            TimeoutError,
-            SocketRecvError,
-        ) as error:
+        except (*GAME_UNAVAILABLE, SocketRecvError, *_PLAYER_REQUEST_ERRORS) as error:
             return self._offline_range_message(command, error)
-        except _PLAYER_REQUEST_ERRORS as error:
-            return RankListPreparedReply(
-                player_request_protection_message(error), request_succeeded=False
-            )
         except (RankPageConflictError, DataUnavailableError, RankRangeError) as error:
             return RankListPreparedReply(str(error), request_succeeded=False)
         except ValueError as error:
@@ -237,37 +235,24 @@ class RankQueryService:
     def _offline_range_message(
         self, command: RankListCommand, error: Exception
     ) -> RankListPreparedReply:
+        maintenance = not isinstance(error, SocketRecvError) and maintenance_active(
+            self._headless
+        )
+        if isinstance(error, _PLAYER_REQUEST_ERRORS) and (
+            not maintenance or isinstance(error, PlayerRequestBusyError)
+        ):
+            return RankListPreparedReply(
+                player_request_protection_message(error), request_succeeded=False
+            )
         unavailable = RankListPreparedReply(
-            range_failure(command.start_rank, command.end_rank, error)
+            MAINTENANCE
+            if maintenance
+            else range_failure(command.start_rank, command.end_rank, error)
             + "\n游戏连接暂不可用，且没有可用的榜单缓存。",
             request_succeeded=False,
         )
-        if command.kind == "local":
-            return unavailable
-        spec = self._rank.get_spec(command.rank_key)
-        if self._rank.spec_needs_sub_key(spec):
-            return unavailable
-        result = self._rank.cached_visible_range_result(
-            rank_key=command.rank_key,
-            key=spec.key,
-            sub_key=spec.sub_key,
-            start_rank=command.start_rank,
-            count=command.limit,
-            allow_stale=self._rank.config.allow_stale_cache,
-        )
-        if result is None or not result.items or result.fetched_at is None:
-            return unavailable
-        return RankListPreparedReply(
-            "⚠️ 游戏连接暂不可用，以下为历史缓存。\n"
-            + format_global_rank_message(
-                spec,
-                result.items,
-                timestamp=timestamp_text(result.fetched_at),
-                start_rank=command.start_rank,
-                requested_count=command.limit,
-                ranks=result.ranks,
-            ),
-            request_succeeded=False,
+        return offline_range_reply(
+            self._rank, command, unavailable, maintenance=maintenance
         )
 
     async def score(
@@ -307,7 +292,18 @@ class RankQueryService:
                 label="榜单分数查询",
                 conversation=conversation,
             )
-        except _PLAYER_REQUEST_ERRORS as error:
+        except (*GAME_UNAVAILABLE, *_PLAYER_REQUEST_ERRORS) as error:
+            if not isinstance(error, PlayerRequestBusyError) and maintenance_active(
+                self._headless
+            ):
+                return quota_cache_reply(
+                    self._rank,
+                    command,
+                    self.default_limit(conversation),
+                    reason="游戏维护中",
+                )
+            if not isinstance(error, _PLAYER_REQUEST_ERRORS):
+                raise
             return RankListPreparedReply(
                 player_request_protection_message(error), request_succeeded=False
             )
@@ -457,15 +453,27 @@ class RankQueryService:
             )
         except PlayerQueryQuotaExceededError as error:
             return RankPlayerPreparedReply(error.message, request_succeeded=False)
-        except _PLAYER_REQUEST_ERRORS as error:
-            return RankPlayerPreparedReply(
-                player_request_protection_message(error), request_succeeded=False
-            )
-        except TimeoutError:
-            return RankPlayerPreparedReply(
-                f"❌ {spec.title}玩家查询超时，请稍后再试。", request_succeeded=False
-            )
-        except (SocketRecvError, NotLoggedInError, DisconnectedError) as error:
+        except (*GAME_UNAVAILABLE, *_PLAYER_REQUEST_ERRORS) as error:
+            if not isinstance(error, PlayerRequestBusyError) and maintenance_active(
+                self._headless
+            ):
+                cached = fetch_cached_rank_player_result(self._rank, command=command)
+                return RankPlayerPreparedReply(
+                    MAINTENANCE
+                    if cached is None
+                    else "游戏维护中，以下为历史缓存。\n" + cached.message,
+                    request_succeeded=False,
+                )
+            if isinstance(error, _PLAYER_REQUEST_ERRORS):
+                message = player_request_protection_message(error)
+            elif isinstance(error, TimeoutError):
+                message = f"❌ {spec.title}玩家查询超时，请稍后再试。"
+            elif isinstance(error, (NotLoggedInError, DisconnectedError)):
+                message = self._policy.player_error(command.player_id, error)
+            else:
+                message = f"❌ {spec.title}玩家查询失败：{error}"
+            return RankPlayerPreparedReply(message, request_succeeded=False)
+        except SocketRecvError as error:
             return RankPlayerPreparedReply(
                 self._policy.player_error(command.player_id, error),
                 request_succeeded=False,

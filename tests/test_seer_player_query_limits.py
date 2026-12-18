@@ -791,6 +791,9 @@ def test_player_query_consumes_quota_only_after_its_reply_is_returned(
 def test_player_query_prefers_live_until_quota_then_uses_cache(
     tmp_path: Path,
 ) -> None:
+    def offline() -> None:
+        raise ConnectionError
+
     bindings = SqlitePlayerBindingStore(tmp_path / "bindings.sqlite")
     quota = _quota(
         tmp_path,
@@ -801,7 +804,7 @@ def test_player_query_prefers_live_until_quota_then_uses_cache(
     config = SeerConfig()
     service = PlayerService(
         cast("Any", config),
-        cast("Any", object()),
+        cast("Any", SimpleNamespace(get_game=offline, maintenance_active=lambda: True)),
         bindings,
         cast("Any", object()),
         cast("Any", object()),
@@ -832,6 +835,9 @@ def test_player_query_prefers_live_until_quota_then_uses_cache(
                 )
             )
 
+        offline_query = service._query
+        missing = await service.query(DEFAULT_PLAYER_ID, actor=ACTOR, explicit=True)
+        assert missing.message and "维护中" in missing.message
         service._query = succeed  # type: ignore[method-assign]
         first = await service.query(
             DEFAULT_PLAYER_ID,
@@ -840,6 +846,13 @@ def test_player_query_prefers_live_until_quota_then_uses_cache(
         )
         assert first.pending is not None
         service.record_returned_query(ACTOR, first.pending)
+
+        service._query = offline_query  # type: ignore[method-assign]
+        fallback = await service.query(DEFAULT_PLAYER_ID, actor=ACTOR, explicit=True)
+        assert fallback.pending and fallback.pending.player_message == "live-1"
+        assert fallback.pending.quota_recorded
+        service.record_returned_query(ACTOR, fallback.pending)
+        service._query = succeed  # type: ignore[method-assign]
 
         second = await service.query(
             DEFAULT_PLAYER_ID,

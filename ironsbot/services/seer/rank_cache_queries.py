@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Cache-only leaderboard queries used when foreground quota is exhausted."""
+"""Cache-only leaderboard replies for unavailable live queries and exhausted quotas."""
 
 from __future__ import annotations
 
@@ -38,11 +38,56 @@ if TYPE_CHECKING:
     from ironsbot.services.seer.rank_page_cache_models import CachedRankLookup
 
 
+def offline_range_reply(
+    rank: RankService,
+    command: RankListCommand,
+    unavailable: RankListPreparedReply,
+    *,
+    maintenance: bool,
+) -> RankListPreparedReply:
+    """An offline range may show a partial window, unlike a quota fallback."""
+    if command.kind == "local":
+        return unavailable
+    spec = rank.get_spec(command.rank_key)
+    if rank.spec_needs_sub_key(spec):
+        return unavailable
+    result = rank.cached_visible_range_result(
+        rank_key=command.rank_key,
+        key=spec.key,
+        sub_key=spec.sub_key,
+        start_rank=command.start_rank,
+        count=command.limit,
+        allow_stale=rank.config.allow_stale_cache,
+    )
+    if result is None or not result.items or result.fetched_at is None:
+        return unavailable
+    return RankListPreparedReply(
+        (
+            "⚠️ 游戏维护中，以下为历史缓存。\n"
+            if maintenance
+            else "⚠️ 游戏连接暂不可用，以下为历史缓存。\n"
+        )
+        + format_global_rank_message(
+            spec,
+            result.items,
+            timestamp=timestamp_text(result.fetched_at),
+            start_rank=command.start_rank,
+            requested_count=command.limit,
+            ranks=result.ranks,
+        ),
+        request_succeeded=False,
+    )
+
+
 def quota_cache_reply(
-    rank: RankService, command: RankListCommand | RankScoreCommand, display_limit: int
+    rank: RankService,
+    command: RankListCommand | RankScoreCommand,
+    display_limit: int,
+    *,
+    reason: str = "今日榜单实时额度已用完或正在使用",
 ) -> RankListPreparedReply:
     unavailable = RankListPreparedReply(
-        "今日榜单实时额度已用完或正在使用，暂无完整缓存。", request_succeeded=False
+        f"{reason}，暂无完整缓存。", request_succeeded=False
     )
     spec = rank.get_spec(command.rank_key)
     if rank.spec_needs_sub_key(spec):
@@ -103,7 +148,7 @@ def quota_cache_reply(
         if not segment.items:
             message += f"\n缓存截至{timestamp_text(segment.fetched_at)}。"
     return RankListPreparedReply(
-        "今日榜单实时额度已用完或正在使用，以下为历史缓存。\n" + message,
+        f"{reason}，以下为历史缓存。\n" + message,
         request_succeeded=False,
     )
 

@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, NoReturn, Protocol, TypeVar, cast
 
 from ironsbot.core.platform import reference_digest
 from ironsbot.core.semantic_requests import SemanticRequest, semantic_request_scope
+from ironsbot.services.operations.game_query import maintenance_active
 from ironsbot.services.operations.headless_pool import (
     HeadlessRequestPriority,
     HeadlessRequestPriorityState,
@@ -250,6 +251,12 @@ class PlayerRequestProtectionService:
         if connected or previous is not True or not self._config.enabled:
             return
 
+        if maintenance_active(self._headless):
+            self._pause_until = 0.0
+            self._last_disconnect_at = None
+            self._cancel_background()
+            return
+
         current = self._now()
         repeated = (
             self._last_disconnect_at is not None
@@ -263,11 +270,7 @@ class PlayerRequestProtectionService:
         )
         self._last_disconnect_at = current
         self._pause_until = max(self._pause_until, current + pause_seconds)
-        paused_error = PlayerRequestPausedError(self.pause_remaining_seconds())
-        self._headless.cancel_waiting_background(paused_error)
-        for item in tuple(self._active):
-            if item.background and item.task is not None:
-                item.task.cancel()
+        self._cancel_background()
         logger.warning(
             "player request circuit opened: pause=%.0fs repeated=%s "
             "source=%s reason=%s",
@@ -277,11 +280,20 @@ class PlayerRequestProtectionService:
             reason,
         )
 
+    def _cancel_background(self) -> None:
+        paused_error = PlayerRequestPausedError(self.pause_remaining_seconds())
+        self._headless.cancel_waiting_background(paused_error)
+        for item in tuple(self._active):
+            if item.background and item.task is not None:
+                item.task.cancel()
+
     def pause_remaining_seconds(self) -> float:
         return max(self._pause_until - self._now(), 0.0)
 
     def _paused(self) -> bool:
-        return self.pause_remaining_seconds() > 0
+        return self.pause_remaining_seconds() > 0 and not maintenance_active(
+            self._headless
+        )
 
     def _admit(self, item: _QueuedRequest) -> None:
         state = item.priority_state

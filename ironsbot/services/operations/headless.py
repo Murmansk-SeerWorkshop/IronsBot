@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime, time, timedelta
+from datetime import datetime, time, timedelta, timezone
 from logging import getLogger
 from typing import TYPE_CHECKING, Any, Protocol, cast
 from zoneinfo import ZoneInfo
@@ -25,6 +25,7 @@ from ironsbot.services.operations.headless_pool import (
     HeadlessWorkerSlot,
     PooledHeadlessGame,
 )
+from ironsbot.services.operations.maintenance_window import MaintenanceMonitor
 from ironsbot.services.operations.scheduler import JobRegistry
 
 if TYPE_CHECKING:
@@ -33,7 +34,10 @@ if TYPE_CHECKING:
     from ironsbot.config.models.operations import HeadlessConfig, HeadlessNoticeConfig
     from ironsbot.core.tasks import TaskSpawner
     from ironsbot.services.identity.player_accounts import PlayerAccount
-    from ironsbot.services.messaging.admin_notice import AdminNoticeService
+    from ironsbot.services.messaging.admin_notice import (
+        AdminNoticeRecipient,
+        AdminNoticeService,
+    )
     from ironsbot.services.operations.headless_maintenance import (
         GameRecoveryStore,
         HeadlessGameLoginNotifier,
@@ -43,15 +47,13 @@ if TYPE_CHECKING:
         VerifiedGameUnavailable,
     )
     from ironsbot.services.operations.scheduler import Scheduler
+    from ironsbot.services.operations.server_status import ServerNoticeSource
 
 logger = getLogger(__name__)
 
 LOCAL_TZ = ZoneInfo("Asia/Shanghai")
 DAILY_QUIET_START = time(hour=23, minute=55)
 DAILY_QUIET_END = time(hour=0, minute=5)
-FRIDAY_UPDATE_WEEKDAY = 4
-FRIDAY_QUIET_START = time(hour=9, minute=50)
-FRIDAY_QUIET_END = time(hour=15, minute=0)
 MAX_DURATION_PARTS = 2
 HEADLESS_CONFIG_MISSING_MESSAGE = "未配置无头米米号或密码"
 
@@ -93,6 +95,7 @@ class HeadlessLoginRequest:
     maintenance_notifier: HeadlessMaintenanceNotifier | None = None
     game_login_notifier: HeadlessGameLoginNotifier | None = None
     game_stable_notifier: HeadlessGameStableNotifier | None = None
+    maintenance_active: Callable[[], bool] | None = None
 
 
 class HeadlessGame(Protocol):
@@ -142,16 +145,12 @@ class _HeadlessWorkerRuntime:
     password: str
     client: HeadlessClient
     state: HeadlessState
+    game_disconnected: bool = False
 
 
 def in_headless_notice_quiet_window(now: datetime) -> bool:
     current_time = now.time()
-    daily_quiet = current_time >= DAILY_QUIET_START or current_time <= DAILY_QUIET_END
-    friday_quiet = (
-        now.weekday() == FRIDAY_UPDATE_WEEKDAY
-        and FRIDAY_QUIET_START <= current_time <= FRIDAY_QUIET_END
-    )
-    return daily_quiet or friday_quiet
+    return current_time >= DAILY_QUIET_START or current_time <= DAILY_QUIET_END
 
 
 def _format_offline_duration(delta: timedelta | None) -> str:
@@ -189,6 +188,7 @@ class HeadlessService:
         now: Callable[[], datetime] | None = None,
         spawn: TaskSpawner | None = None,
         game_recovery: GameRecoveryStore | None = None,
+        notice_source: ServerNoticeSource | None = None,
     ) -> None:
         self._connection = connection
         self._notices = notices
@@ -228,7 +228,9 @@ class HeadlessService:
         self._state = HeadlessState()
         self._state_lock = asyncio.Lock()
         self._maintenance_lock = asyncio.Lock()
-        self._maintenance_deadlines: set[datetime] = set()
+        self._maintenance_deadlines: dict[
+            datetime, tuple[AdminNoticeRecipient, ...]
+        ] = {}
         self._available = asyncio.Event()
         self._state_listeners: list[HeadlessStateListener] = []
         operations = (
@@ -236,8 +238,13 @@ class HeadlessService:
         ) or HeadlessOperationTracker()
         client_spawner = getattr(clients[0], "spawn", None) if clients else None
         task_spawner = spawn or cast(
-            "TaskSpawner",
-            client_spawner or asyncio.create_task,
+            "TaskSpawner", client_spawner or asyncio.create_task
+        )
+        self._maintenance = MaintenanceMonitor(
+            notice_source,
+            self._now,
+            task_spawner,
+            lambda: all(w.game_disconnected for w in self._workers),
         )
         self._dispatcher = HeadlessRequestDispatcher(
             [
@@ -378,12 +385,11 @@ class HeadlessService:
                 ),
                 request_interval_seconds=self._request_interval_seconds,
                 maintenance_notifier=self.handle_maintenance_notice,
+                maintenance_active=self.maintenance_active,
                 game_login_notifier=(
                     self._recovery.game_logged_in if self._recovery else None
                 ),
-                game_stable_notifier=(
-                    self._recovery.game_stable if self._recovery else None
-                ),
+                game_stable_notifier=self._game_stable,
             )
         )
         if not game.is_logged_in:
@@ -398,6 +404,14 @@ class HeadlessService:
         )
         return worker.user_id
 
+    def maintenance_active(self) -> bool:
+        return self._maintenance.active()
+
+    async def _game_stable(self, logged_at: datetime, checked_at: datetime) -> None:
+        outage = self._maintenance.stable(logged_at, checked_at)
+        if self._recovery:
+            await self._recovery.game_stable(logged_at, checked_at, outage)
+
     async def handle_maintenance_notice(self, event: HeadlessMaintenanceEvent) -> None:
         """Validate deadlines and deduplicate maintenance notices across workers."""
         scheduled_at = event.scheduled_at
@@ -408,30 +422,39 @@ class HeadlessService:
         if scheduled_at <= now:
             logger.info("headless maintenance notice expired")
             return
+        self._maintenance.announced(scheduled_at)
         async with self._maintenance_lock:
             self._maintenance_deadlines = {
-                value for value in self._maintenance_deadlines if value > now
+                deadline: targets
+                for deadline, targets in self._maintenance_deadlines.items()
+                if deadline > now
             }
-            if scheduled_at in self._maintenance_deadlines:
+            recipients = self._maintenance_deadlines.get(scheduled_at)
+            if recipients == ():
                 return
-            self._maintenance_deadlines.add(scheduled_at)
+            # Reserve before awaiting; only a confirmed non-handoff can reopen once.
+            self._maintenance_deadlines[scheduled_at] = ()
         remaining = int((scheduled_at - now).total_seconds())
         try:
-            await self._admin_notices.send_feature_notice(
+            summary = await self._admin_notices.send_feature_notice(
                 "⚠️ 服务器维护通知\n预计停服时间："
                 f"{scheduled_at.astimezone(LOCAL_TZ):%Y-%m-%d %H:%M:%S}（北京时间）\n"
                 f"剩余时间：{remaining // 60}分{remaining % 60}秒",
                 action_name="headless maintenance notice",
                 subscription_key="seer_maintenance_notice",
-                feature="server_status_query",
+                recipients=recipients,
                 intent=DeliveryIntent(
-                    f"maintenance:{scheduled_at.isoformat()}",
+                    f"maintenance:{scheduled_at.astimezone(timezone.utc).isoformat()}",
                     min(
                         scheduled_at.timestamp(), (now + timedelta(days=1)).timestamp()
                     ),
                     feature="server_status_query",
                 ),
             )
+            if recipients is None and summary.unattempted:
+                async with self._maintenance_lock:
+                    if scheduled_at in self._maintenance_deadlines:
+                        self._maintenance_deadlines[scheduled_at] = summary.unattempted
         except Exception:
             logger.exception("headless maintenance delivery failed")
 
@@ -449,12 +472,14 @@ class HeadlessService:
         if not self.configured:
             logger.warning("无头客户端未配置米米号或密码，跳过登录")
             return
+        self._maintenance.start()
         try:
             await self.login()
         except Exception:
             logger.exception("无头工作池登录失败")
 
     async def shutdown(self) -> None:
+        await self._maintenance.stop()
         for worker in self._workers:
             worker.client.shutdown()
 
@@ -468,7 +493,11 @@ class HeadlessService:
             return
 
         await self._refresh_worker_states(source="启动检查", notify=False)
-        if self._state_notifications and self._notices.login_notice:
+        if (
+            self._state_notifications
+            and self._notices.login_notice
+            and not self.maintenance_active()
+        ):
             await self._admin_notices.send(
                 self._notices.login_notice_message.format(
                     user_id=self.user_id_text,
@@ -601,6 +630,7 @@ class HeadlessService:
         user_id: int | None,
     ) -> None:
         del user_id
+        worker.game_disconnected = not connected
         await self._record_worker_state(
             worker,
             connected=connected,
@@ -642,6 +672,8 @@ class HeadlessService:
     ) -> None:
         now = self._now()
         async with self._state_lock:
+            if connected:
+                worker.game_disconnected = False
             worker_previous = worker.state.connected
             if worker_previous == connected:
                 return
@@ -659,6 +691,7 @@ class HeadlessService:
             else:
                 self._available.clear()
                 self._state.offline_since = self._state.offline_since or now
+                self._maintenance.observe_pool(now)
             if aggregate_connected and not aggregate_previous:
                 self._state.offline_since = None
 
@@ -674,7 +707,7 @@ class HeadlessService:
 
         if worker_previous is None or not notify or not self._state_notifications:
             return
-        if in_headless_notice_quiet_window(now):
+        if self._maintenance.active(now) or in_headless_notice_quiet_window(now):
             logger.info(
                 "headless state notice suppressed by quiet window: %s -> %s (%s)",
                 worker_previous,
@@ -717,10 +750,7 @@ class HeadlessService:
             ),
         )
 
-    def _worker_for_user_id(
-        self,
-        user_id: int | None,
-    ) -> _HeadlessWorkerRuntime | None:
+    def _worker_for_user_id(self, user_id: int | None) -> _HeadlessWorkerRuntime | None:
         if user_id is None:
             return None
         return next(

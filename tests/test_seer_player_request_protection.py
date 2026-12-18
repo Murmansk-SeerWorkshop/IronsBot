@@ -29,6 +29,11 @@ class _Features:
 
 
 class _Headless:
+    maintenance = False
+
+    def maintenance_active(self) -> bool:
+        return self.maintenance
+
     def __init__(self) -> None:
         self.wait_calls: list[float] = []
         self.cancelled_background_errors: list[Exception] = []
@@ -285,9 +290,14 @@ def test_background_request_timeout_releases_queue() -> None:
     asyncio.run(run())
 
 
-def test_disconnect_pauses_new_requests_and_cancels_background_work() -> None:
+@pytest.mark.parametrize("maintenance", [True, False])
+def test_disconnect_pauses_new_requests_and_cancels_background_work(
+    *,
+    maintenance: bool,
+) -> None:
     async def run() -> None:
         service, _headless = _service()
+        _headless.maintenance = maintenance
         started = asyncio.Event()
         release = asyncio.Event()
         background_started = asyncio.Event()
@@ -327,12 +337,26 @@ def test_disconnect_pauses_new_requests_and_cancels_background_work() -> None:
         )
         with pytest.raises(asyncio.CancelledError):
             await background_task
-        with pytest.raises(PlayerRequestPausedError):
-            await service.run(queued, actor=_actor(USER_ID + 2), label="new")
         assert len(_headless.cancelled_background_errors) == 1
-
         release.set()
         assert await active_task == "active"
+        if maintenance:
+            assert service.pause_remaining_seconds() == 0
+            assert (
+                await service.run(queued, actor=_actor(USER_ID + 2), label="new")
+                == "queued"
+            )
+            _headless.maintenance = False
+            await service.on_headless_state_change(
+                previous=True, connected=False, reason="lost", source="test"
+            )
+            assert (
+                0
+                < service.pause_remaining_seconds()
+                <= _config().disconnect_pause_seconds
+            )
+        with pytest.raises(PlayerRequestPausedError):
+            await service.run(queued, actor=_actor(USER_ID + 2), label="new")
 
     asyncio.run(run())
 

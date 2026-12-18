@@ -17,10 +17,12 @@ from ironsbot.integrations.seer_data.player_lineup_details import (
 @pytest.mark.asyncio
 @pytest.mark.parametrize("platform", [Platform.ONEBOT, Platform.QQ_OFFICIAL])
 @pytest.mark.parametrize("failed", [False, True])
+@pytest.mark.parametrize("maintenance", [False, True])
 async def test_detail_packet_uses_guarded_client_and_defers_quota(
     platform: Platform,
     *,
     failed: bool,
+    maintenance: bool,
 ) -> None:
     player = 600001
     game = SimpleNamespace(
@@ -45,7 +47,12 @@ async def test_detail_packet_uses_guarded_client_and_defers_quota(
     conversation = ConversationRef(platform, "private", "actor")
     service = PlayerLineupQueryServices(
         headless=cast(
-            "Any", SimpleNamespace(get_game=lambda: game, mark_available=AsyncMock())
+            "Any",
+            SimpleNamespace(
+                get_game=lambda: game,
+                mark_available=AsyncMock(),
+                maintenance_active=lambda: maintenance,
+            ),
         ),
         error_message=lambda _code: None,
         quotas=quotas,
@@ -62,6 +69,8 @@ async def test_detail_packet_uses_guarded_client_and_defers_quota(
     quotas.consume.assert_not_called()
     if failed:
         assert result.error and result.record_success is None
+        assert result.cache_fallback_allowed
+        assert ("维护中" in result.error) == maintenance
         return
     assert result.payload == b"verified"
     assert "【阵容详情】" in result.leading_text
