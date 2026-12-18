@@ -134,6 +134,30 @@ def test_fire_manual_action_allows_superuser_bypass() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "text", ["我想要手册链接", "我想要手册", "求手册", "火火手册在哪？", "手册"]
+)
+async def test_manual_promotion_direct_request(text: str) -> None:
+    action = _manual_action().model_copy(
+        update={"action": "promotion", "promotion": "fire_manual"}
+    )
+
+    async def unexpected(
+        _config: AiConfig, _messages: list[HistoryMessage]
+    ) -> AiResponseResult:
+        pytest.fail("manual request should not call AI")
+
+    for allowed in [("ai_intent", action.feature), ("ai_intent",)]:
+        service = _service(action, *allowed, request_completion=unexpected)
+        matched = await service.classify_intent(
+            text, actor=_actor(2), conversation=_group(4)
+        )
+        assert matched == (action if action.feature in allowed else None)
+    for discussion in ["手册更新了吗", "手册里写错了", "我不要手册"]:
+        assert not intent.is_manual_request(action, discussion)
+
+
+@pytest.mark.asyncio
 async def test_keyword_in_a_sentence_does_not_call_ai() -> None:
     called = False
 
