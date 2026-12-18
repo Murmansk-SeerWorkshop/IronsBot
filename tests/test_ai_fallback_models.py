@@ -1,5 +1,6 @@
 import asyncio
 
+import httpx
 import pytest
 from pytest import MonkeyPatch
 
@@ -180,7 +181,30 @@ async def test_total_timeout_stops_remaining_models() -> None:
             raise AssertionError
 
     config = configured_ai_config(models=("one", "two", "three"), timeout=0.1)
-    with pytest.raises(AiRequestTimeoutError):
+    with pytest.raises(AiRequestTimeoutError) as caught:
         await HttpAiCompletionClient(SlowClient(), config).complete([])
+    assert caught.value.attempts == (
+        "test/one: HTTP 404 (http)",
+        "test/two: TimeoutError",
+    )
     assert len(timeouts) == len(("one", "two"))
     assert 0 < timeouts[1] < timeouts[0] <= config.timeout
+
+
+@pytest.mark.asyncio
+async def test_transport_timeout_retains_only_safe_attempts(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    secret = "private-prompt-and-api-key"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout(secret, request=request)
+
+    config = configured_ai_config(api_key=secret, models=("one",))
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(AiRequestTimeoutError) as caught:
+            await HttpAiCompletionClient(client, config).complete(
+                [{"role": "user", "content": secret}]
+            )
+    assert caught.value.attempts == ("test/one: ReadTimeout",)
+    assert secret not in str(caught.value) + caplog.text
