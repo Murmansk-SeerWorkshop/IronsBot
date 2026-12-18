@@ -20,7 +20,7 @@ descriptions, glossary identities and panel evidence. IronsBot filters false
 rows before view construction and image requests. No pet ID, name, text matching
 or equal-image inference is allowed in the consumer. No new command or layout.
 
-Old databases without this column retain their previous display. Present but
+Databases without this column are rejected before activation. Present but
 malformed flags fail the existing strict boolean contract rather than silently
 hiding data. No production configuration, pinned dependency or deployment changes.
 
