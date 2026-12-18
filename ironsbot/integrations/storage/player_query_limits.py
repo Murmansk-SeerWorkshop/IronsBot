@@ -8,6 +8,7 @@ from ironsbot.integrations.storage.platform_identity import ActorIdentityColumns
 from ironsbot.integrations.storage.sqlite import (
     SqliteDatabase,
     SqliteMigration,
+    SqliteMigrationError,
     require_sqlite_columns,
 )
 from ironsbot.services.identity_principals import default_actor_principal
@@ -55,6 +56,28 @@ CREATE TABLE player_query_usage_v3 (
     )
 )
 """
+
+
+def _rename_other_scope(connection: sqlite3.Connection) -> None:
+    conflicts = connection.execute(
+        """
+        SELECT old.rowid, current.rowid FROM player_query_usage AS old
+        JOIN player_query_usage AS current
+        USING (local_date, principal_kind, principal_id, player_id, action_key)
+        WHERE old.scope = 'other_target_action' AND current.scope = 'bound_other'
+        ORDER BY old.rowid
+        """
+    ).fetchall()
+    if conflicts:
+        rows = ", ".join(f"{a}/{b}" for a, b in conflicts)
+        msg = f"player_query_usage scope conflict; resolve offline: rowid={rows}"
+        raise SqliteMigrationError(msg)
+    connection.execute(
+        "UPDATE player_query_usage SET scope='bound_other' "
+        "WHERE scope='other_target_action'"
+    )
+
+
 _MIGRATIONS = (
     SqliteMigration(1, (_LEGACY_SCHEMA,)),
     SqliteMigration(
@@ -68,6 +91,7 @@ _MIGRATIONS = (
         3,
         callback=lambda connection: _migrate_to_principals(connection),  # noqa: PLW0108
     ),
+    SqliteMigration(4, callback=_rename_other_scope),
 )
 MIGRATION_NAMESPACE = "player_query_limits"
 
