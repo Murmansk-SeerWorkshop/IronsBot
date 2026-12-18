@@ -76,7 +76,8 @@ def copy_platform_player_query_usage(
     qq_official_account_id: str | None,
 ) -> None:
     for row in state_rows(source, "player_query_usage"):
-        if "principal_kind" in row:
+        columns = row.keys()
+        if "principal_kind" in columns:
             target.execute(
                 "INSERT INTO player_query_usage VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 tuple(row),
@@ -107,7 +108,8 @@ def copy_platform_lucky_skin_preferences(
     qq_official_account_id: str | None,
 ) -> None:
     for row in state_rows(source, "lucky_skin_watch_preferences"):
-        if "principal_kind" in row:
+        columns = row.keys()
+        if "principal_kind" in columns:
             target.execute(
                 "INSERT INTO lucky_skin_watch_preferences VALUES (?, ?, ?, ?, ?)",
                 tuple(row),
@@ -406,14 +408,8 @@ def platform_actor_from_row(
     qq_official_account_id: str | None,
 ) -> ActorRef:
     platform = str(row["actor_platform"])
-    account_id = (
-        str(row["actor_account_id"])
-        if "actor_account_id" in row
-        else (
-            qq_official_account_id or ""
-            if platform == Platform.QQ_OFFICIAL.value
-            else ""
-        )
+    account_id = platform_account_id(
+        row, "actor", platform, qq_official_account_id, location="actor"
     )
     return ActorIdentityColumns(
         platform,
