@@ -462,7 +462,9 @@ class RankQueryService:
     ) -> RankListPreparedReply:
         spec = self._rank.get_spec(command.rank_key)
         if self._rank.spec_needs_sub_key(spec):
-            return RankListPreparedReply("❌找不到当前巅峰赛季数据。")
+            return RankListPreparedReply(
+                "❌找不到当前巅峰赛季数据。", request_succeeded=False
+            )
         count = command.limit
         with game.operations.track(
             "榜单查询",
@@ -527,9 +529,13 @@ class RankQueryService:
     ) -> RankListPreparedReply:
         spec = self._rank.get_spec(command.rank_key)
         if spec.score_format == "completion_time":
-            return RankListPreparedReply(f"{spec.title}不支持按分数反查。")
+            return RankListPreparedReply(
+                f"{spec.title}不支持按分数反查。", request_succeeded=False
+            )
         if self._rank.spec_needs_sub_key(spec):
-            return RankListPreparedReply("❌找不到当前巅峰赛季数据。")
+            return RankListPreparedReply(
+                "❌找不到当前巅峰赛季数据。", request_succeeded=False
+            )
         with game.operations.track(
             "榜单分数查询",
             f"{spec.title} {command.score}{spec.unit}",
@@ -579,6 +585,12 @@ class RankQueryService:
                 )
                 for item in shown
             ),
+            request_succeeded=(
+                result.queried
+                and not result.budget_exhausted
+                and not result.truncated
+                and (bool(result.items) or result.boundary_score is not None)
+            ),
         )
 
     async def _player_message(
@@ -616,7 +628,9 @@ class RankQueryService:
             else None
         )
         if spec.season_limited and season_sub_key is None:
-            return RankListPreparedReply("当前赛季数据不可用。", ())
+            return RankListPreparedReply(
+                "当前赛季数据不可用。", request_succeeded=False
+            )
         entries, sample_count = self._local_rank.entries(
             spec.metric_key,
             limit=command.limit,
