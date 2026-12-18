@@ -40,6 +40,16 @@ def test_main_merges_do_not_publish_intermediate_images() -> None:
     ]
     assert set(triggers) == {"push", "workflow_dispatch"}
     assert triggers["push"] == {"tags": ["v*"]}
+    job = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["docker"]
+    assert job["if"] == "github.event_name == 'push' || github.ref == 'refs/heads/main'"
+    metadata = next(
+        step["with"] for step in job["steps"] if step.get("id") == "metadata"
+    )
+    assert metadata["flavor"] == "latest=false"
+    assert [line for line in metadata["tags"].splitlines() if "latest" in line] == [
+        "type=raw,value=latest,enable=${{ github.event_name == 'workflow_dispatch' "
+        "&& github.ref == 'refs/heads/main' }}"
+    ]
 
 
 def test_seer_password_deployment_docs_require_plaintext_input() -> None:
