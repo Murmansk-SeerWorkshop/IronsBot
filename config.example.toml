@@ -441,8 +441,8 @@ memory_turns = 8
 memory_max_chars = 1200
 
 # Default: 45.0
-# EN: AI API timeout in seconds.
-# ZH: AI 接口超时时间，单位秒。
+# EN: Total seconds across all providers and models; startup checks are capped at 10s.
+# ZH: 所有供应商和模型共用的总超时秒数，启动检查最多 10 秒。
 # Example: 60.0
 timeout = 45.0
 
