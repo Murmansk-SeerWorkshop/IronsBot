@@ -185,6 +185,7 @@ async def test_cleanup_is_scoped_reference_safe_and_multitag_idempotent() -> Non
         "late",
         "foreign",
         "commit",
+        "rollback_disk_full",
         "retry",
     ],
 )
@@ -202,6 +203,11 @@ async def test_deployment_commit_rollback_and_cleanup(  # noqa: C901, PLR0915 - 
 
     def persist(path: Path, record: dict[str, Any]) -> None:
         nonlocal failed
+        if failure == "rollback_disk_full" and record["phase"] in {
+            "rolling_back",
+            "rolled_back",
+        }:
+            raise OSError
         if record["phase"] == "succeeded" and (
             failure == "commit" or (failure == "retry" and not failed)
         ):
@@ -325,7 +331,10 @@ async def test_deployment_commit_rollback_and_cleanup(  # noqa: C901, PLR0915 - 
                 "new config" if image == "sha256:new" else "old config"
             )
         assert ("DELETE", "/containers/old") not in calls
-        if failure in {"target", "rollback"} and image == "sha256:new":
+        if (
+            failure in {"target", "rollback", "rollback_disk_full"}
+            and image == "sha256:new"
+        ):
             raise DeploymentError
         if failure == "rollback" and image == "sha256:old":
             raise DeploymentError
@@ -334,6 +343,29 @@ async def test_deployment_commit_rollback_and_cleanup(  # noqa: C901, PLR0915 - 
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(handle), base_url="http://docker"
     ) as client:
+        if failure == "rollback_disk_full":
+            assert not await deploy(
+                client,
+                name="ironsbot",
+                image=REPO,
+                record_path=record_path,
+                validate=validate,
+                configuration=handoff,
+                database=database_handoff,
+            )
+            assert json.loads(record_path.read_text())["phase"] == "verifying"
+            monkeypatch.setattr(deployment, "write_record", write_record)
+            assert not await deploy(
+                client,
+                name="ironsbot",
+                image=REPO,
+                record_path=record_path,
+                validate=validate,
+            )
+            assert json.loads(record_path.read_text())["phase"] == "rolled_back"
+            assert validations == ["sha256:new", "sha256:old", "sha256:old"]
+            assert calls.count(("POST", "/containers/create")) == 1
+            return
         if failure == "commit":
             with pytest.raises(DeploymentError, match="verified but not committed"):
                 await deploy(

@@ -330,6 +330,23 @@ async def _resume_verified(  # noqa: PLR0913 - explicit transaction identity
     image_id: str,
     handoff: bool,
 ) -> bool:
+    # Rollback can finish while a full disk still prevents recovery_record writes.
+    source = pending.get("old_container")
+    if (
+        isinstance(source, dict)
+        and pending.get("container_name") == name
+        and source.get("Id") == old["Id"] == pending.get("source_id")
+        and old["Image"] == source.get("Image")
+        and old["Id"] != pending.get("new_id")
+    ):
+        restored = await validate(client, name, old["Image"])
+        if restored.get("Id") != old["Id"]:
+            message = "Restored container identity changed during verification"
+            raise DeploymentError(message)
+        pending.pop("old_container")
+        pending.update(phase="rolled_back", completed_at=time.time())
+        write_record(record_path, pending)
+        return False
     transaction = (old["Config"].get("Labels") or {}).get(TRANSACTION_LABEL)
     if (
         not transaction
