@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from ironsbot.core.tasks import TaskSpawner
 
 logger = logging.getLogger(__name__)
+_STOP_ACK_SECONDS = 5.0
 
 
 class SchedulerStateError(RuntimeError):
@@ -65,11 +66,16 @@ class SchedulerFacade:
             self._backend.add_listener(on_stopped, EVENT_SCHEDULER_SHUTDOWN)
             try:
                 self._backend.shutdown(wait=False)
-                await stopped
-                if self._running:
-                    await asyncio.gather(*tuple(self._running), return_exceptions=True)
+                await asyncio.wait_for(stopped, timeout=_STOP_ACK_SECONDS)
             finally:
                 self._backend.remove_listener(on_stopped)
+                running = tuple(self._running)
+                if not stopped.done() or stopped.cancelled():
+                    for task in running:
+                        if not task.cancelling():
+                            task.cancel()
+                if running:
+                    await asyncio.gather(*running, return_exceptions=True)
 
     def add_job(self, func: Any, *args: Any, **kwargs: Any) -> Job:
         if self._stopping:

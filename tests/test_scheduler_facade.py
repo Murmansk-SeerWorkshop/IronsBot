@@ -10,6 +10,45 @@ from ironsbot.integrations.scheduler.facade import SchedulerFacade, SchedulerSta
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["exception", "missing_ack"])
+async def test_failed_scheduler_stop_still_drains_jobs(
+    monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    facade = SchedulerFacade(spawn=asyncio.create_task)
+    started, finished = asyncio.Event(), asyncio.Event()
+
+    async def work() -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await asyncio.sleep(0)
+            finished.set()
+
+    def stop(*, wait: bool) -> None:
+        assert not wait
+        if failure == "exception":
+            raise RuntimeError
+
+    facade.add_job(work, "date", id="running")
+    facade.start()
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        with monkeypatch.context() as patch:
+            patch.setattr(facade._backend, "shutdown", stop)
+            patch.setattr(
+                "ironsbot.integrations.scheduler.facade._STOP_ACK_SECONDS", 0.01
+            )
+            with pytest.raises(
+                RuntimeError if failure == "exception" else TimeoutError
+            ):
+                await facade.shutdown()
+            assert finished.is_set()
+    finally:
+        await facade.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_scheduler_owns_backend_lifecycle_and_jobs() -> None:
     facade = SchedulerFacade(timezone="Asia/Shanghai", spawn=asyncio.create_task)
 
