@@ -217,6 +217,76 @@ def test_replaced_owner_cannot_change_stage_deadlines_or_defer(
         delivery_execution.reset(marker)
 
 
+def test_replaced_owner_cannot_finish_or_decrement_new_round(
+    tmp_path: Path,
+    clock: SimpleNamespace,
+) -> None:
+    ledger = SqliteDynamicDeliveryLedger(tmp_path / "ledger.sqlite")
+    item = _item()
+    key = item["id_str"]
+    ledger.prepare(item, int(clock.now), 123, BiliPushTargets([TARGET], [], [], []), ())
+
+    def round_state() -> tuple[int, int]:
+        with SqliteDatabase(ledger.path).connect() as db:
+            row = db.execute(
+                "SELECT count,completed FROM delivery_rounds WHERE dynamic_id=?",
+                (key,),
+            ).fetchone()
+            assert row is not None
+            return int(row[0]), int(row[1])
+
+    assert ledger.acquire_execution(key, "old")
+    marker = delivery_execution.set((key, "old"))
+    try:
+        assert ledger.begin_round(key)
+        assert round_state() == (1, 0)
+        clock.now += 31
+        assert ledger.acquire_execution(key, "new")
+        assert round_state() == (1, 1)
+
+        replacement = delivery_execution.set((key, "new"))
+        try:
+            assert ledger.begin_round(key)
+            assert round_state() == (2, 0)
+        finally:
+            delivery_execution.reset(replacement)
+
+        assert not ledger.begin_round(key)
+        ledger.finish_round(key)
+        assert round_state() == (2, 0)
+
+        replacement = delivery_execution.set((key, "new"))
+        try:
+            ledger.finish_round(key)
+            assert round_state() == (1, 1)
+            ledger.finish_round(key)
+            assert round_state() == (1, 1)
+        finally:
+            delivery_execution.reset(replacement)
+    finally:
+        delivery_execution.reset(marker)
+
+
+def test_owned_empty_round_does_not_consume_retry_budget(
+    tmp_path: Path,
+    clock: SimpleNamespace,
+) -> None:
+    ledger = SqliteDynamicDeliveryLedger(tmp_path / "ledger.sqlite")
+    item = _item()
+    key = item["id_str"]
+    ledger.prepare(item, int(clock.now), 123, BiliPushTargets([TARGET], [], [], []), ())
+    assert ledger.acquire_execution(key, "current")
+    marker = delivery_execution.set((key, "current"))
+    try:
+        for _ in range(8):
+            assert ledger.begin_round(key)
+            ledger.finish_round(key)
+            assert ledger.round_count(key) == 0
+            assert ledger.attempts(key, TARGET, "link") == 0
+    finally:
+        delivery_execution.reset(marker)
+
+
 def test_exhausted_units_cannot_open_new_rounds(
     tmp_path: Path,
     clock: SimpleNamespace,
