@@ -51,11 +51,12 @@ class BiliAccountNames:
     request_interval_seconds: float = 0.5
     fetch_names: Callable[[list[int]], Awaitable[dict[int, str]]] | None = None
     load_name: Callable[[int], tuple[str, float] | None] | None = None
-    save_name: Callable[[int, str, float], None] | None = None
+    save_name: Callable[[int, str, float], bool] | None = None
     clock: Callable[[], float] = time.time
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _observed_at: dict[int, float] = field(default_factory=dict, init=False)
     _loaded: set[int] = field(default_factory=set, init=False)
+    _unsaved: set[int] = field(default_factory=set, init=False)
     _retry_after: dict[int, float] = field(default_factory=dict, init=False)
 
     def observe(self, uid: int, name: object, observed_at: float | None = None) -> None:
@@ -64,12 +65,18 @@ class BiliAccountNames:
             return
         stamp = self.clock() if observed_at is None else observed_at
         self.name_for_uid(uid)
-        if stamp <= self._observed_at.get(uid, float("-inf")):
+        previous = self._observed_at.get(uid, float("-inf"))
+        if stamp < previous or (
+            stamp == previous
+            and (uid not in self._unsaved or self.names.get(uid) != normalized)
+        ):
             return
         self.names[uid] = normalized
         self._observed_at[uid] = stamp
         if self.save_name is not None:
-            self.save_name(uid, normalized, stamp)
+            self._unsaved.add(uid)
+            if self.save_name(uid, normalized, stamp):
+                self._unsaved.discard(uid)
 
     async def refresh(self, uids: Iterable[int]) -> bool:
         requested = tuple(dict.fromkeys(int(uid) for uid in uids if int(uid) > 0))
