@@ -80,6 +80,23 @@ def test_missing_or_ambiguous_links_do_not_create_pairs() -> None:
 
 
 @pytest.mark.asyncio
+async def test_ambiguous_card_details_never_pick_the_first_parent() -> None:
+    cards = (_card(7, 91), _card(8, 91), _card(9, 91), _card(91))
+    repository = Mock()
+    repository.load.return_value = AutocardDataset(
+        tuple(card.payload for card in cards), (), {}
+    )
+    service = NewContentDetailService(
+        Mock(), Mock(), Mock(), AutocardService(repository), lambda _: nullcontext()
+    )
+    snapshot = _snapshot(*cards)
+    for item in snapshot.items:
+        detail = await service.select(snapshot, item)
+        assert detail is not None and not isinstance(detail, str)
+        assert "普通ID：" not in detail.text and "觉醒ID：" not in detail.text
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("group", [True, False])
 async def test_single_awakened_update_and_detail(*, group: bool) -> None:
     base, awakened = _card(7, 91), _card(91)

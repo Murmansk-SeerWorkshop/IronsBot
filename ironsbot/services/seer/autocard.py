@@ -244,6 +244,7 @@ def _build_autocard_index(dataset: AutocardDataset) -> _AutocardIndex:
     cards_by_id = {_int_field(card, "id"): card for card in dataset.cards}
     base_id_by_card_id: dict[int, int] = {}
     awakened_id_by_base_id: dict[int, int] = {}
+    ambiguous_targets: set[int] = set()
     for base_id, card in cards_by_id.items():
         target_id = _int_field(card, "composeTo")
         if _int_field(card, "compose") != 0 or target_id <= 0:
@@ -256,11 +257,17 @@ def _build_autocard_index(dataset: AutocardDataset) -> _AutocardIndex:
                 target_id,
             )
             continue
+        if target_id in ambiguous_targets:
+            continue
         if target_id in base_id_by_card_id:
+            previous = base_id_by_card_id.pop(target_id)
+            del base_id_by_card_id[previous]
+            del awakened_id_by_base_id[previous]
+            ambiguous_targets.add(target_id)
             logger.warning(
                 "duplicate autocard compose target: target_id=%s base_ids=%s,%s",
                 target_id,
-                base_id_by_card_id[target_id],
+                previous,
                 base_id,
             )
             continue
