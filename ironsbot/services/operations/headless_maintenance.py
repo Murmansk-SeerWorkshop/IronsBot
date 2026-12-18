@@ -117,7 +117,6 @@ class GameRecoveryService:
                 f"{event.confirmed_at.astimezone(TZ_CN):%Y-%m-%d %H:%M:%S}（北京时间）",
                 action_name="headless game recovery notice",
                 subscription_key="seer_maintenance_notice",
-                feature="server_status_query",
                 intent=DeliveryIntent(
                     f"game-recovered:{self._scope}:{event.outage_at.isoformat()}",
                     (event.confirmed_at + RECOVERY_NOTICE_TTL).timestamp(),
