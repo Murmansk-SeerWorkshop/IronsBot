@@ -443,11 +443,19 @@ async def _fetch_peak_message(  # noqa: PLR0913
         on_error=_log_extra_error,
         timeout_seconds=LOCAL_SAMPLE_TIMEOUT_SECONDS,
     )
+    lookups = (
+        rank_summary.standard,
+        rank_summary.wild,
+        rank_summary.expert,
+        rank_summary.master,
+    )
+    _include_detail_source(observation, peak_result.fetched_at)
+    fetched_at = _detail_observation_time(observation, lookups)
     render = partial(
         format_compact_peak_section,
         unity_peak,
         rank_summary,
-        fetched_at=peak_result.fetched_at,
+        fetched_at=fetched_at,
         player_id=player_id,
         nick=nick,
         nick_error=nick_error,
@@ -458,16 +466,11 @@ async def _fetch_peak_message(  # noqa: PLR0913
     message = _append_extra_errors(render(local_summary=local_summary), extra_errors)
     return _detail_reply(
         message,
-        (
-            rank_summary.standard,
-            rank_summary.wild,
-            rank_summary.expert,
-            rank_summary.master,
-        ),
+        lookups,
         base_complete=not extra_errors
         and nick_error is None
         and not peak_result.mode_errors,
-        fetched_at=peak_result.fetched_at,
+        fetched_at=fetched_at,
         refresh_text=lambda: _append_extra_errors(
             render(
                 local_summary=_current_sample_summary(
@@ -706,6 +709,12 @@ async def _observe_detail(
     return await cache.observe(key, fetch, ttl=ttl, observation=observation)
 
 
+def _include_detail_source(observation: ObservationTime, stamp: float | None) -> None:
+    # Validate before taking the minimum: a valid older date can mask a bad one.
+    age = clock.observation_age(stamp, at=clock.now().timestamp())
+    observation.include(stamp if age is not None else None)
+
+
 def _detail_observation_time(
     observation: ObservationTime, results: tuple[RankLookupResult, ...]
 ) -> float | None:
@@ -713,7 +722,7 @@ def _detail_observation_time(
         if result.rank is not None or (
             not result.failure and (result.score is not None or result.queried)
         ):
-            observation.include(result.fetched_at)
+            _include_detail_source(observation, result.fetched_at)
     return observation.fetched_at
 
 
