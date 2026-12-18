@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from ironsbot.core.time import observation_age
 from ironsbot.integrations.storage.sqlite import SqliteDatabase, SqliteMigration
-from ironsbot.services.seer.rank_models import RankEntry, RankPageWrite
+from ironsbot.services.seer.rank_models import RankEntry, RankPageWrite, RankRevisions
 from ironsbot.services.seer.rank_page_cache_models import (
     CachedRankLookup,
     CachedRankMiss,
@@ -142,6 +142,7 @@ class SqliteRankPageCache:
         allow_stale: bool,
     ) -> None:
         self.enabled = enabled
+        self.revisions = RankRevisions()
         self.ttl_seconds = ttl_seconds
         self.allow_stale = allow_stale
         self._database = SqliteDatabase(path, migrations=_MIGRATIONS)
@@ -648,6 +649,7 @@ class SqliteRankPageCache:
             _LOGGER.warning("failed to write Seer rank page cache: %s", error)
             return RankPageWrite.FAILED
         # The connection context commits on exit, including deferred failures.
+        self.revisions.committed(key, sub_key)
         if actual_count != len(items):
             return RankPageWrite.PARTIAL
         return RankPageWrite.SAVED
@@ -672,7 +674,7 @@ class SqliteRankPageCache:
             return
         try:
             with self._database.connect() as conn:
-                conn.execute(
+                upsert = conn.execute(
                     """
                     INSERT INTO player_rank_misses(
                         key, sub_key, user_id, searched_limit, fetched_at
@@ -687,7 +689,7 @@ class SqliteRankPageCache:
                     """,
                     (key, sub_key, user_id, searched_limit, timestamp, current_time),
                 )
-                conn.execute(
+                removed = conn.execute(
                     """
                     DELETE FROM player_rank_last_seen
                     WHERE key = ? AND sub_key = ? AND user_id = ?
@@ -696,6 +698,8 @@ class SqliteRankPageCache:
                     """,
                     (key, sub_key, user_id, searched_limit, timestamp),
                 )
+            if upsert.rowcount or removed.rowcount:
+                self.revisions.committed(key, sub_key)
         except sqlite3.Error as error:
             _LOGGER.warning("failed to write Seer rank miss cache: %s", error)
 
