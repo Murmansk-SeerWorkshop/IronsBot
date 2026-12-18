@@ -66,7 +66,12 @@ from ironsbot.services.seer.rank_constants import (
     AUTOCARD_RANK_KEY,
     AUTOCARD_RANK_SUB_KEY,
 )
-from ironsbot.services.seer.rank_models import RankEntry, RankPageResult, RankPageWrite
+from ironsbot.services.seer.rank_models import (
+    RankEntry,
+    RankPageResult,
+    RankPageWrite,
+    RankRevisions,
+)
 from ironsbot.services.seer.rank_page_cache_models import (
     CachedRankLookup,
     CachedRankMiss,
@@ -117,6 +122,7 @@ class RankRequestParam(Protocol):
 class FakeRankPageCache:
     def __init__(self) -> None:
         self.saved_misses: list[dict[str, object]] = []
+        self.revisions = RankRevisions()
 
     def page(self, **_kwargs: object) -> object | None:
         return None

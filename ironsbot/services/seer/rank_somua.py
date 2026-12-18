@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from ironsbot.services.seer.rank_models import RankPageWrite
 from ironsbot.services.seer.rank_player_scheduler import PlayerRankLookupJob
 from ironsbot.services.seer.somua import (
     SOMUA_RANK_KEY,
@@ -15,7 +16,26 @@ from ironsbot.services.seer.somua_models import SomuaRankEntry
 if TYPE_CHECKING:
     from ironsbot.services.operations.headless import HeadlessGame
     from ironsbot.services.seer.rank import RankService
-    from ironsbot.services.seer.rank_models import RankLookupResult
+    from ironsbot.services.seer.rank_models import RankLookupResult, RankPageResult
+
+_SCOPE = SOMUA_RANK_KEY, SOMUA_RANK_SUB_KEY
+
+
+def _retain_verified_position(
+    service: RankService,
+    user_id: int,
+    result: RankLookupResult,
+    page: RankPageResult,
+    version: int,
+) -> None:
+    if (
+        page.write is RankPageWrite.SAVED
+        and service.cache.revisions.current(_SCOPE) == version + 1
+        and result.cost.reused_successful_observation
+    ):
+        service._confirmed.save(
+            (user_id, *_SCOPE, version + 1), result, result.fetched_at
+        )
 
 
 async def fetch_somua_rank(
@@ -63,6 +83,7 @@ async def fetch_somua_rank(
             return result
         try:
             offset = result.rank - 1
+            version = service.cache.revisions.current(_SCOPE)
             page = await service.fetch_page_result(
                 game,
                 key=SOMUA_RANK_KEY,
@@ -80,6 +101,7 @@ async def fetch_somua_rank(
             elif isinstance(row, SomuaRankEntry):
                 result.common_somua = row.common_somua
                 result.common_fetched_at = page.fetched_at
+                _retain_verified_position(service, user_id, result, page, version)
             else:
                 result.common_failure = "旧版榜单未提供常用苏摩"
         except Exception as error:  # noqa: BLE001 - independent optional field failure
