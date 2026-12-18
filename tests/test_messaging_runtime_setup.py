@@ -80,7 +80,7 @@ from tests.helpers.onebot_inputs import command_context, message_input_context
 from tests.helpers.runtime import build_test_runtime
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Awaitable, Callable, Sequence
 
     from pytest import MonkeyPatch
 
@@ -1736,7 +1736,7 @@ def test_group_schedule_override_job_targets_only_overridden_group(
 
     assert [job["id"] for job in scheduler.jobs] == [
         "message_action_schedule_daily",
-        "message_action_group_schedule_daily_override_onebot_group_1001",
+        "message_action_group_schedule_daily_override_onebot_group__31303031",
     ]
     override_job = scheduler.jobs[1]
     assert override_job["hour"] == OVERRIDE_HOUR
@@ -1746,3 +1746,82 @@ def test_group_schedule_override_job_targets_only_overridden_group(
         "index": 1,
         "target_conversations": (ConversationRef(Platform.ONEBOT, "group", "1001"),),
     }
+
+
+@pytest.mark.parametrize("private", [False, True])
+@pytest.mark.asyncio
+async def test_schedule_overrides_isolate_official_accounts(
+    tmp_path: Path, monkeypatch: MonkeyPatch, *, private: bool
+) -> None:
+    sent = _capture_scheduled_deliveries(monkeypatch)
+    path = tmp_path / "subscriptions.sqlite"
+    store = PushUnsubscribeStore(path)
+    task = _schedule("daily reminder")
+    scheduler = FakeScheduler()
+    kind = "private" if private else "group"
+    first = ConversationRef(Platform.QQ_OFFICIAL, kind, "same", account_id="10001")
+    second = ConversationRef(Platform.QQ_OFFICIAL, kind, "same", account_id="10002")
+    targets = (first, second)
+    features = frozenset({task.feature})
+    policy = FeatureService(
+        group_features={} if private else dict.fromkeys(targets, features),
+        actor_features={
+            ActorRef(item.platform, item.id, account_id=item.account_id): features
+            for item in targets
+        }
+        if private
+        else {},
+        superusers=frozenset(),
+    )
+    messaging = replace(
+        _messaging_resources(path, schedules=[task], store=store),
+        _features=policy,
+    )
+
+    async def registered_deliveries() -> list[tuple[int, ConversationRef]]:
+        await message_schedules.register_message_schedules(scheduler, messaging)
+        deliveries: list[tuple[int, ConversationRef]] = []
+        for job in scheduler.jobs:
+            sent.clear()
+            callback = cast("Callable[..., Awaitable[None]]", job["func"])
+            kwargs = cast("dict[str, object]", job["kwargs"])
+            await callback(**kwargs)
+            for delivery in sent:
+                recipients = (
+                    delivery.private_conversations
+                    if private
+                    else delivery.group_conversations
+                )
+                deliveries.extend(
+                    (cast("int", job["hour"]), recipient) for recipient in recipients
+                )
+        return sorted(deliveries, key=lambda item: item[0])
+
+    store.set_time_preference(first, task.id, CRON_TIME_PREFERENCE, "08:00")
+    store.set_time_preference(second, task.id, CRON_TIME_PREFERENCE, "09:00")
+    assert await registered_deliveries() == [(8, first), (9, second)]
+    assert len(scheduler.jobs) == 1 + len(targets)
+
+    store.set_time_preference(first, task.id, CRON_TIME_PREFERENCE, "10:00")
+    assert await registered_deliveries() == [(9, second), (10, first)]
+    assert len(scheduler.jobs) == 1 + len(targets)
+
+    store.clear_time_preference(first, task.id, CRON_TIME_PREFERENCE)
+    assert await registered_deliveries() == [(9, second), (23, first)]
+    assert len(scheduler.jobs) == len(targets)
+
+
+def test_schedule_override_keys_preserve_identity_boundaries() -> None:
+    conversations = (
+        ConversationRef(Platform.QQ_OFFICIAL, "group", "b_c", account_id="a"),
+        ConversationRef(Platform.QQ_OFFICIAL, "group", "c", account_id="a_b"),
+        ConversationRef(Platform.QQ_OFFICIAL, "group", "b/c", account_id="a"),
+        ConversationRef(Platform.QQ_OFFICIAL, "private", "b_c", account_id="a"),
+        ConversationRef(Platform.ONEBOT, "group", "b_c", account_id="a"),
+        ConversationRef(Platform.ONEBOT, "group", "b_c"),
+    )
+    keys = {
+        message_schedules.schedule_override_job_id("schedule", 1, "daily", item)
+        for item in conversations
+    }
+    assert len(keys) == len(conversations)
