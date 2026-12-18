@@ -453,7 +453,12 @@ async def test_content_failure_after_shared_policy_notifies_admins(
     message, kwargs = admin_notices.messages[0]
     assert "群 1001" in message
     assert "私聊 2001" in message
-    assert "执行机器人：未确定" in message
+    assert "执行机器人" not in message
+    from ironsbot.services.error_diagnostics import ErrorDiagnostic
+
+    diagnostic = kwargs["diagnostic"]
+    assert isinstance(diagnostic, ErrorDiagnostic)
+    assert diagnostic.error_id and not diagnostic.targets
     assert "不自动补发" in message
     assert kwargs["action_name"] == "Bilibili dynamic content delivery failure"
 
@@ -525,11 +530,10 @@ async def test_only_the_actual_failed_stage_is_reported(
 
     assert len(admin_notices.messages) == 1
     message, _kwargs = admin_notices.messages[0]
-    assert "失败阶段：图片" in message
-    assert "失败阶段：正文" not in message
-    assert "失败阶段：链接" not in message
-    assert "执行机器人：测试机器人（AppID：1900000000）" in message
-    assert "其他成功阶段不受影响" in message
+    assert "失败目标：私聊 2001" in message
+    assert "阶段" not in message and "执行机器人" not in message
+    assert "1900000000" not in message and "测试机器人" not in message
+    assert "已完成内容不重发" in message
 
 
 @pytest.mark.asyncio

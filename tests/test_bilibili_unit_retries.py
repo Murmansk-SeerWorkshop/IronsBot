@@ -328,7 +328,7 @@ async def test_restart_respects_remaining_delay_count_and_receipts(
 
 @pytest.mark.asyncio
 async def test_uncertain_unit_blocks_later_images_and_notifies_once(
-    tmp_path: Path, clock: SimpleNamespace
+    tmp_path: Path, clock: SimpleNamespace, caplog: pytest.LogCaptureFixture
 ) -> None:
     messenger = FakeMessenger(
         scripted_results=[
@@ -353,7 +353,8 @@ async def test_uncertain_unit_blocks_later_images_and_notifies_once(
     assert len(messenger.calls) == INITIAL_STAGE_COUNT
     assert clock.waits == []
     notices.send_private_to_superusers.assert_awaited_once()
-    assert "已尝试1次" in notices.send_private_to_superusers.await_args.args[0]
+    assert "已尝试" not in notices.send_private_to_superusers.await_args.args[0]
+    assert "attempts=1 " in caplog.text
 
 
 def test_frozen_binary_and_legacy_failure_are_not_reprepared(tmp_path: Path) -> None:
@@ -505,7 +506,7 @@ async def test_failed_targets_halve_and_next_dynamic_resets(
 
 @pytest.mark.asyncio
 async def test_retry_exhaustion_and_restart_do_not_reset_rounds(
-    tmp_path: Path, clock: SimpleNamespace
+    tmp_path: Path, clock: SimpleNamespace, caplog: pytest.LogCaptureFixture
 ) -> None:
     class Messenger(FakeMessenger):
         async def send(
@@ -535,7 +536,8 @@ async def test_retry_exhaustion_and_restart_do_not_reset_rounds(
     )
     assert image_count == TOTAL_ATTEMPTS
     assert clock.waits == [2, 5, 10]
-    assert "已尝试4次" in notices.send_private_to_superusers.await_args.args[0]
+    assert "已尝试" not in notices.send_private_to_superusers.await_args.args[0]
+    assert "attempts=4 " in caplog.text
     ledger.recover()
     await sender.send(
         item, int(clock.now), 123, BiliPushTargets([TARGET], [], [], []), resume=True

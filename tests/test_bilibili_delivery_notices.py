@@ -37,14 +37,17 @@ def test_shared_preparation_failure_reports_cause_and_resolved_scope() -> None:
         "12",
         {
             (group, "image:1"): failure,
+            (group, "image:2"): failure,
             (private, "image:1"): failure,
             (group, "text"): SendResult(delivered=False, error_code="ConnectError"),
         },
         diagnostics=DiagnosticFormatter(principals, {"1234": "测试群"}),
     )
     assert text.count("TimeoutError") == 1
-    assert "影响范围：2 个目标、2 个阶段" in text
+    assert "3 项，2 个目标" in text
     assert "测试群" in text and "未解析（摘要：" in text
+    assert text.count("失败目标：") == len((group, private, group))
+    assert "｜账号：" not in text and "阶段" not in text
     assert "连接失败" in text
     assert "opaque-" not in text and "signed" not in text
 
