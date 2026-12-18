@@ -324,6 +324,11 @@ jobs:
                   publish() {
                       local tag="$1" repo="${1%:*}" digest
                       docker tag "$CANDIDATE_ID" "$tag"
+                      if [[ "$tag" != *":sha-$GITHUB_SHA" ]]; then
+                          local current
+                          read -r current _ < <(git ls-remote --exit-code origin refs/heads/main)
+                          test "$current" = "$GITHUB_SHA"
+                      fi
                       docker push "$tag" | tee "$RUNNER_TEMP/push.log"
                       digest=$(sed -nE 's/.*digest: (sha256:[0-9a-f]{64}).*/\1/p' "$RUNNER_TEMP/push.log")
                       [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
@@ -345,8 +350,6 @@ jobs:
                       if [[ "$tag" != *":sha-$GITHUB_SHA" && "$tag" != *:latest ]]; then publish "$tag"; fi
                   done
                   if [[ "$GITHUB_REF" == refs/heads/main ]]; then
-                      read -r current _ < <(git ls-remote --exit-code origin refs/heads/main)
-                      test "$current" = "$GITHUB_SHA"
                       trap 'echo "::error::Latest promotion incomplete; check registry digests for $tag before retrying"' ERR
                       set -E
                       for tag in "${tags[@]}"; do
