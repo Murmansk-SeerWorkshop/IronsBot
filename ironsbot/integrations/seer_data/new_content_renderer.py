@@ -131,6 +131,13 @@ async def render_new_content_menu(  # noqa: PLR0913
         )
         for item in items
     )
+    primary_items = prepared_items
+    companions = {
+        (item.category, item.entity_id): builder.prepare_item(item.awakened)
+        for item in items
+        if item.awakened is not None and focused_category is not None
+    }
+    prepared_items += tuple(companions.values())
     incomplete = next(
         (prepared for prepared in prepared_items if not prepared.details.complete),
         None,
@@ -164,7 +171,7 @@ async def render_new_content_menu(  # noqa: PLR0913
         else _initial_rows(
             snapshot,
             display_categories,
-            prepared_items,
+            primary_items,
             focused_category,
             expanded,
             pool_previews,
@@ -179,6 +186,8 @@ async def render_new_content_menu(  # noqa: PLR0913
         (prepared.item.category, prepared.item.entity_id): (prepared, visual)
         for prepared, visual in zip(prepared_items, visuals, strict=True)
     }
+    primary_count = len(rows)
+    rows.extend(_content_row("", companion) for companion in companions.values())
     for index, row in enumerate(rows):
         if row.entity_key is None or row.entity_key not in prepared_by_key:
             continue
@@ -201,6 +210,7 @@ async def render_new_content_menu(  # noqa: PLR0913
         if prepared.details.type_id is not None and type_icon is None:
             cacheable = False
 
+    rows = _join_card_rows(rows, primary_count, tuple(companions))
     skill_icons = await _load_skill_type_icons(images, prepared_items, visuals)
     if (
         any(
@@ -226,6 +236,21 @@ async def render_new_content_menu(  # noqa: PLR0913
     return result
 
 
+def _join_card_rows(
+    rows: list[NewContentMenuItem],
+    primary_count: int,
+    owners: tuple[tuple[str, int], ...],
+) -> list[NewContentMenuItem]:
+    # Both variants use the normal asset pipeline before sharing a single number.
+    paired = dict(zip(owners, rows[primary_count:], strict=True))
+    return [
+        replace(row, awakened=paired[row.entity_key])
+        if row.entity_key and row.entity_key in paired
+        else row
+        for row in rows[:primary_count]
+    ]
+
+
 def _skill_detail_cache_suffix(
     snapshot: NewContentSnapshot, item: NewContentItem | None
 ) -> str:
@@ -245,7 +270,7 @@ def _cache_key(  # noqa: PLR0913
     auto_expand_max_items: int,
 ) -> str:
     return render_request_cache_key(
-        "new_content_revision_v10_numeric_groups",
+        "new_content_revision_v11_card_groups",
         (
             snapshot,
             display_categories,
@@ -324,11 +349,18 @@ def _content_row(
     side_description = plain_weekly_text(details.side_description)
     if side_description.strip() in compared:
         side_description = ""
+    item = prepared.item
+    variant = item.card_variant
+    if preview and item.awakened:
+        variant = "普通 / 觉醒"
+    label = "修改" if item.change_kind == "modified" else "新增"
+    if preview and item.awakened and item.awakened.change_kind != item.change_kind:
+        label = "新增 / 修改"
     row = NewContentMenuItem(
         code=code,
-        name=prepared.item.name,
+        name=f"{item.name} · {variant}" if preview and variant else item.name,
         description="" if description.strip() in compared else description,
-        metadata=details.metadata,
+        metadata=f"{variant}｜{details.metadata}" if variant else details.metadata,
         side_title=details.side_title if side_description else "",
         side_description=side_description,
         stats=details.stats,
@@ -353,7 +385,7 @@ def _content_row(
         diff_fields=diffs,
         diff_notice=notice,
         preview=preview,
-        change_label="修改" if prepared.item.change_kind == "modified" else "新增",
+        change_label=label,
         related_pets=details.related_pets,
     )
     if preview:
