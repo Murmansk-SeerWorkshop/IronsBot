@@ -7,6 +7,43 @@ from fastapi import FastAPI
 from ironsbot.app.host import application_lifespan
 from ironsbot.app.lifecycle import ApplicationLifecycle, TaskOwner
 from ironsbot.core.platform import BotAccountRef, Platform
+from ironsbot.integrations.scheduler.facade import SchedulerFacade
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["exception", "cancel"])
+async def test_scheduler_failure_does_not_skip_teardown(
+    monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    calls: list[str] = []
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def stop(_self: SchedulerFacade) -> None:
+        entered.set()
+        await release.wait()
+        if failure == "exception":
+            raise RuntimeError
+
+    monkeypatch.setattr(SchedulerFacade, "shutdown", stop)
+    lifecycle = ApplicationLifecycle(
+        scheduler=SchedulerFacade(spawn=asyncio.create_task),
+        shutdown_hooks=(("stop", lambda: calls.append("stop")),),
+        resource_shutdown_hooks=(("close", lambda: calls.append("close")),),
+    )
+    worker = lifecycle.task_owner.create(asyncio.Event().wait(), name="worker")
+    shutdown = asyncio.create_task(lifecycle.shutdown())
+    await entered.wait()
+    if failure == "cancel":
+        shutdown.cancel()
+        await asyncio.sleep(0)
+        assert not shutdown.done()
+    release.set()
+    with pytest.raises(
+        RuntimeError if failure == "exception" else asyncio.CancelledError
+    ):
+        await shutdown
+    assert worker.cancelled()
+    assert calls == ["stop", "close"]
 
 
 class _ResourceUnavailableError(RuntimeError):
