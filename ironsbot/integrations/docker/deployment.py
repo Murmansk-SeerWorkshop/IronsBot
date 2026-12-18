@@ -14,6 +14,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
+from uuid import uuid4
 
 import httpx
 
@@ -32,7 +33,9 @@ if TYPE_CHECKING:
 STARTUP_SECONDS = 120.0
 STABLE_SECONDS = 60.0
 STATE_FILE = "operations/docker_deployment.json"
+TRANSACTION_LABEL = "io.ironsbot.deployment.transaction"
 HTTP_NOT_FOUND = 404
+HTTP_CONFLICT = 409
 HTTP_NOT_MODIFIED = 304
 BOOT_SUPERVISION_SECONDS = 300
 logger = logging.getLogger(__name__)
@@ -136,6 +139,62 @@ async def remove_stopped(client: httpx.AsyncClient, ident: str) -> None:
         raise_for_docker_status(response)
 
 
+def _created_id(response: httpx.Response, previous: str) -> str:
+    created = response.json()["Id"]
+    if not isinstance(created, str) or not created or created == previous:
+        msg = "Invalid container creation response"
+        raise DeploymentError(msg)
+    return created
+
+
+async def _resolve_uncertain_create(
+    client: httpx.AsyncClient, record: dict[str, Any]
+) -> str:
+    name = record["container_name"]
+    response = await client.get(f"/containers/{quote(name, safe='')}/json")
+    if response.status_code == HTTP_NOT_FOUND:
+        return ""
+    raise_for_docker_status(response)
+    candidate = response.json()
+    labels = candidate.get("Config", {}).get("Labels") or {}
+    ident = candidate.get("Id")
+    if (
+        not isinstance(ident, str)
+        or not ident
+        or ident == record["source_id"]
+        or candidate.get("Name", "").lstrip("/") != name
+        or candidate.get("Image") != record["target_image_id"]
+        or labels.get(TRANSACTION_LABEL) != record["transaction_id"]
+    ):
+        msg = "Cannot establish ownership of replacement container"
+        raise DeploymentError(msg)
+    return ident
+
+
+async def _restore_name(
+    client: httpx.AsyncClient, old_id: str, name: str, pending: dict[str, Any] | None
+) -> None:
+    path = f"/containers/{old_id}/rename"
+    params = {"name": name}
+    response = await client.post(path, params=params)
+    if response.status_code == HTTP_CONFLICT and pending:
+        # A timed-out create can claim the name after the first inspection.
+        replacement = await _resolve_uncertain_create(client, pending)
+        for delay in (0.1, 0.25, 0.5, 1.0):
+            if replacement:
+                break
+            await asyncio.sleep(delay)
+            replacement = await _resolve_uncertain_create(client, pending)
+        if replacement:
+            await docker_post(
+                client, f"/containers/{replacement}/stop", params={"t": 10}
+            )
+            await remove_stopped(client, replacement)
+            await docker_post(client, path, params=params)
+            return
+    raise_for_docker_status(response)
+
+
 async def restore_container(  # noqa: PLR0913 - explicit rollback inputs
     client: httpx.AsyncClient,
     *,
@@ -143,6 +202,7 @@ async def restore_container(  # noqa: PLR0913 - explicit rollback inputs
     new_id: str,
     name: str,
     renamed: bool,
+    pending: dict[str, Any] | None = None,
     before_start: Callable[[], None] | None = None,
 ) -> None:
     if new_id:
@@ -152,9 +212,7 @@ async def restore_container(  # noqa: PLR0913 - explicit rollback inputs
         before_start()
     current = await inspect_container(client, old["Id"])
     if renamed or (current.get("Name") and current["Name"].lstrip("/") != name):
-        await docker_post(
-            client, f"/containers/{old['Id']}/rename", params={"name": name}
-        )
+        await _restore_name(client, old["Id"], name, pending)
     for network, endpoint in recreation_config(old, old["Image"])["NetworkingConfig"][
         "EndpointsConfig"
     ].items():
@@ -285,13 +343,18 @@ async def deploy(  # noqa: C901, PLR0913, PLR0915 - explicit supervised transact
         if database is not None:
             database.save()
         config = recreation_config(old, target.image_id)
+        record["transaction_id"] = uuid4().hex
+        config["Labels"] = {
+            **(config.get("Labels") or {}),
+            TRANSACTION_LABEL: record["transaction_id"],
+        }
         record["target_hostname"] = config.get("Hostname", "")
         record["phase"] = "verifying"
         write_record(record_path, record)
         response = await docker_post(
             client, "/containers/create", params={"name": name}, json=config
         )
-        new_id = str(response.json()["Id"])
+        new_id = _created_id(response, old["Id"])
         record["new_id"] = new_id
         write_record(record_path, record)
         await docker_post(client, f"/containers/{new_id}/start")
@@ -301,6 +364,10 @@ async def deploy(  # noqa: C901, PLR0913, PLR0915 - explicit supervised transact
         record["phase"] = "rolling_back"
         recovery_record(record_path, record)
         try:
+            if not new_id and "transaction_id" in record:
+                new_id = await _resolve_uncertain_create(client, record)
+                record["new_id"] = new_id
+                recovery_record(record_path, record)
             if configuration is not None:
                 configuration.restore()
             await restore_container(
@@ -309,6 +376,7 @@ async def deploy(  # noqa: C901, PLR0913, PLR0915 - explicit supervised transact
                 new_id=new_id,
                 name=name,
                 renamed=renamed,
+                pending=record if not new_id and "transaction_id" in record else None,
                 before_start=database.restore if database is not None else None,
             )
             await validate(client, name, old["Image"])
