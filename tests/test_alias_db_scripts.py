@@ -79,7 +79,12 @@ def test_alias_release_uses_checked_out_revision_and_skips_push() -> None:
     steps = workflow["jobs"]["build"]["steps"]
     assert steps[0]["with"]["ref"] == "${{ github.sha }}"
     release = steps[-1]
-    assert release["if"] == (
+    assert workflow["concurrency"]["cancel-in-progress"] == "false"
+    assert release["if"] == "steps.revision.outputs.current == 'true'"
+    revision = steps[-2]
+    assert revision["id"] == "revision"
+    assert "git ls-remote --exit-code origin refs/heads/main" in revision["run"]
+    assert revision["if"] == (
         "github.ref == 'refs/heads/main' && "
         "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')"
     )
