@@ -156,9 +156,13 @@ class PrivateExtensionCatalog:
             current = cls._read_package(base / PRIVATE_EXTENSIONS_CURRENT_DIRECTORY)
             if current.entry_points:
                 return current
+        return cls._verified_package(base, mode) or current
+
+    @classmethod
+    def _verified_package(cls, base: Path, mode: str) -> PrivateExtensionCatalog | None:
         latest = _verified_digest(base / _VERIFIED)
         if not latest:
-            return current
+            return None
         for stage, expected in (
             ("verified", latest),
             ("previous", _verified_digest(base / f".predecessor-{latest}")),
@@ -170,7 +174,7 @@ class PrivateExtensionCatalog:
                 if candidate.entry_points:
                     candidate._reason = stage
                     return candidate
-        return current
+        return None
 
     @classmethod
     def _read_package(cls, root: Path, expected: str = "") -> PrivateExtensionCatalog:
@@ -210,17 +214,12 @@ class PrivateExtensionCatalog:
                 _check_copy(staging, self._digest)
                 staging.rename(target)
             _check_copy(target, self._digest)
-            previous = _verified_digest(base / _VERIFIED)
-            if previous == self._digest:
+            if _verified_digest(base / _VERIFIED) == self._digest:
                 return
-            if (
-                previous
-                and self._read_package(
-                    base / f".verified-{previous}", previous
-                ).entry_points
-            ):
+            previous = self._verified_package(base, "verified")
+            if previous and previous._digest != self._digest:
                 # The active pair remains reachable until the final atomic replace.
-                pointer.write_text(previous, encoding="ascii")
+                pointer.write_text(previous._digest, encoding="ascii")
                 pointer.replace(base / f".predecessor-{self._digest}")
             pointer.write_text(self._digest, encoding="ascii")
             pointer.replace(base / _VERIFIED)

@@ -314,8 +314,9 @@ def test_directory_switch_failure_preserves_current_package(
     assert not list(tmp_path.glob(".previous-*"))
 
 
-def test_interrupted_publication_preserves_both_verified_packages(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("interrupt_write", [True, False])
+def test_publication_preserves_valid_predecessor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, interrupt_write: bool
 ) -> None:
     config = PrivateExtensionsConfig(enabled=True, data_path=str(tmp_path))
     monkeypatch.delenv(private_extensions.RECOVERY_ENV, raising=False)
@@ -331,9 +332,14 @@ def test_interrupted_publication_preserves_both_verified_packages(
             _package_archive(module=f"ironsbot_private_{name}.plugin"), tmp_path
         )
         if name == "third":
-            monkeypatch.setattr(Path, "replace", interrupt)
+            if interrupt_write:
+                monkeypatch.setattr(Path, "replace", interrupt)
+            else:
+                package = next(tmp_path.glob(".verified-*/ironsbot_private_second"))
+                (package / "plugin.py").write_text("tampered", encoding="utf-8")
         PrivateExtensionCatalog.from_config(config).remember_verified()
-    for mode, name in (("verified", "second"), ("previous", "first")):
+    latest = "second" if interrupt_write else "third"
+    for mode, name in (("verified", latest), ("previous", "first")):
         monkeypatch.setenv(private_extensions.RECOVERY_ENV, mode)
         recovered = PrivateExtensionCatalog.from_config(config)
         assert recovered.entry_points[0].module == f"ironsbot_private_{name}.plugin"
