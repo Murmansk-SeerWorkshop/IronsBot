@@ -239,6 +239,12 @@ SeerAPI 模型依赖跟踪 `Murmansk-SeerWorkshop/seerapi` 的 `main`，实际�
 仓库根目录的双服务 Compose 使用 `docker compose --env-file .env.prod up -d`。
 将 IronsBot 凭据和两端共用的 `ONEBOT_ACCESS_TOKEN` 放在 `.env.prod`，
 仅从宿主机进程环境提供独立的 `NAPCAT_WEB_TOKEN`，不要放进 IronsBot 环境文件。
+根目录 Compose 不再将整份文件注入容器。升级前请核对 `services.ironsbot.environment`：
+自定义账号和提供商需同步添加或替换 `APP_SECRET_<AppID>`、`AI_KEY_<提供商>`、
+`SEER_PASSWORD_<米米号>`、`ONEBOT_TRUSTED_OFFICIAL_BOT_<别名>`。
+例如在该段添加一行 `APP_SECRET_20002:`，值仍放在宿主机环境或 `.env.prod`。
+未列出的变量不会传入；漏配官方凭证可能改变 OneBot 的发送状态，切换前务必核对。
+此步骤仅适用于 Compose，不改变 Unraid 直接注入或源码启动方式。
 Compose 用 `IRONSBOT_PORT`（默认 8080）统一容器监听、宿主机 8085 的映射和 NapCat 反连。
 Unraid 保持容器内 8080，若自定义监听端口需同步修改容器映射和反连地址。
 容器预检前须直接注入 `APP_CONFIG_PATH`，不能只依赖应用启动时加载的 dotenv。
