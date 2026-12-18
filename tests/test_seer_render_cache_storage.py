@@ -1,10 +1,13 @@
 import os
 from pathlib import Path
 
+import pytest
+
 from ironsbot.integrations.storage.render_cache import (
     UNKNOWN_RENDER_CACHE_VERSION,
     FileRenderCache,
 )
+from ironsbot.integrations.storage.verified_file_cache import VerifiedFileCache
 
 
 def _test_cache(
@@ -119,6 +122,150 @@ def test_render_cache_discards_corrupt_entry(tmp_path: Path) -> None:
     next(tmp_path.glob("*.bin")).write_bytes(b"corrupt")
 
     assert cache.entry("pet_info", "25").get() is None
+
+
+@pytest.mark.parametrize("bound", [False, True])
+@pytest.mark.parametrize("suffix", [".bin", ".json"])
+def test_render_cache_failed_replace_preserves_previous_image(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    *,
+    bound: bool,
+    suffix: str,
+) -> None:
+    cache = _test_cache(tmp_path)
+    target = cache.bind("release", lambda _: True) if bound else cache
+    entry = target.entry("pet_info", "private-request-key")
+    entry.put(b"previous-image")
+    original_replace = Path.replace
+
+    def fail_replace(path: Path, destination: Path) -> Path:
+        if path.suffix == ".tmp" and destination.suffix == suffix:
+            msg = "private filesystem detail"
+            raise PermissionError(msg)
+        return original_replace(path, destination)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", fail_replace)
+        entry.put(b"replacement-image")
+
+    assert entry.get() == b"previous-image"
+    assert not list(tmp_path.glob("*.tmp"))
+    assert "Render cache write failed" in caplog.text
+    assert "error_type=PermissionError" in caplog.text
+    assert "elapsed_ms=" in caplog.text
+    assert "private-request-key" not in caplog.text
+    assert "private filesystem detail" not in caplog.text
+    assert "replacement-image" not in caplog.text
+
+    cache.cleanup()
+    assert entry.get() == b"previous-image"
+    assert len(list(tmp_path.glob("*.bin"))) == 1
+    entry.put(b"replacement-image")
+    assert entry.get() == b"replacement-image"
+    assert len(list(tmp_path.glob("*.bin"))) == 1
+
+
+@pytest.mark.parametrize("bound", [False, True])
+def test_render_cache_partial_write_removes_temporary_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    bound: bool,
+) -> None:
+    cache = _test_cache(tmp_path)
+    target = cache.bind("release", lambda _: True) if bound else cache
+    entry = target.entry("pet_info", "25")
+    original_write = Path.write_bytes
+
+    def fail_write(path: Path, data: bytes) -> int:
+        if path.suffix == ".tmp":
+            original_write(path, data[:1])
+            msg = "disk full"
+            raise OSError(msg)
+        return original_write(path, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_bytes", fail_write)
+        entry.put(b"completed-image")
+
+    assert entry.get() is None
+    assert not list(tmp_path.glob("*.tmp"))
+    assert not list(tmp_path.glob("*.bin"))
+    assert not list(tmp_path.glob("*.json"))
+    entry.put(b"completed-image")
+    assert entry.get() == b"completed-image"
+
+
+def test_render_cache_cleanup_failure_keeps_committed_image(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    cache = _test_cache(tmp_path)
+    entry = cache.entry("pet_info", "25")
+
+    def fail_cleanup(_cache: VerifiedFileCache) -> None:
+        msg = "cleanup unavailable"
+        raise OSError(msg)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(VerifiedFileCache, "_cleanup", fail_cleanup)
+        entry.put(b"completed-image")
+
+    assert entry.get() == b"completed-image"
+    assert "Render cache write failed" in caplog.text
+    assert not list(tmp_path.glob("*.tmp"))
+    cache.cleanup()
+    assert entry.get() == b"completed-image"
+
+
+def test_verified_cache_cleanup_does_not_mask_original_write_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cache = VerifiedFileCache(tmp_path, 1024)
+    original_unlink = Path.unlink
+
+    def fail_replace(_path: Path, _destination: Path) -> Path:
+        msg = "original write failure"
+        raise PermissionError(msg)
+
+    def fail_unlink(path: Path, *, missing_ok: bool = False) -> None:
+        if path.suffix == ".tmp":
+            msg = "secondary cleanup failure"
+            raise OSError(msg)
+        original_unlink(path, missing_ok=missing_ok)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", fail_replace)
+        patch.setattr(Path, "unlink", fail_unlink)
+        with pytest.raises(PermissionError, match="original write failure"):
+            cache.put("asset", b"asset-data")
+
+    assert cache.get("asset") is None
+    assert not list(tmp_path.glob("*.json"))
+
+
+@pytest.mark.parametrize("bound", [False, True])
+def test_render_cache_does_not_hide_programming_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    bound: bool,
+) -> None:
+    cache = _test_cache(tmp_path)
+    target = cache.bind("release", lambda _: True) if bound else cache
+    entry = target.entry("pet_info", "25")
+
+    def fail_put(_cache: VerifiedFileCache, _key: str, _data: bytes) -> None:
+        msg = "invalid cache implementation"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(VerifiedFileCache, "put", fail_put)
+    with pytest.raises(RuntimeError, match="invalid cache implementation"):
+        entry.put(b"completed-image")
 
 
 def test_render_entry_does_not_publish_across_version_changes(tmp_path: Path) -> None:
