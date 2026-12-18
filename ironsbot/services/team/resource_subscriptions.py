@@ -74,6 +74,15 @@ class TeamResourcePrivateSubscriptionUpdate(NamedTuple):
     threshold: int
 
 
+@dataclass(frozen=True, slots=True)
+class TeamSubscriptionOffer:
+    conversation: ConversationRef
+    actor: ActorRef
+    team_id: int
+    team_name: str
+    text: str
+
+
 class TeamResourceSubscriptionPrompt(NamedTuple):
     conversation: ConversationRef
     team_id: int
