@@ -219,14 +219,14 @@ class AiService:
         except AiRequestTimeoutError:
             logger.warning("Bilibili dynamic summary timed out")
             return None
-        except Exception:
-            logger.exception("Bilibili dynamic summary failed")
+        except Exception as exc:  # noqa: BLE001 - optional summary
+            logger.warning("Bilibili dynamic summary failed: %s", type(exc).__name__)
             return None
 
         if not result.ok or not result.reply.strip():
             logger.warning(
                 "Bilibili dynamic summary returned no usable reply: %s",
-                result.error_detail,
+                result.error_title,
             )
             return None
         # The delivery service validates the completed model output and retries
@@ -328,7 +328,7 @@ class AiService:
         logger.warning(
             "AI chat API failed: HTTP %s, %s",
             result.status_code,
-            result.error_detail,
+            result.error_title,
         )
         await self._notify_admin_once(
             (
@@ -342,7 +342,6 @@ class AiService:
                 f"HTTP：{result.status_code}\n"
                 f"提供商：{result.provider or '未知'}\n"
                 f"模型：{result.model or '未知'}\n"
-                f"详情：{result.error_detail}\n"
                 "请检查对应 AI_KEY_<PROVIDER>、账户额度、模型名和网络连接。",
                 source_context,
             ),

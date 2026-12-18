@@ -125,8 +125,6 @@ async def _failed_completion(
     return AiResponseResult(
         status_code=500,
         error_kind="http",
-        error_title="接口返回异常",
-        error_detail="boom",
     )
 
 

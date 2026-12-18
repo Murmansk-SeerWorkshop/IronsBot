@@ -11,7 +11,7 @@ def test_parse_ai_response_extracts_reply() -> None:
     assert result.reply == "OK"
 
 
-def test_parse_ai_response_extracts_http_error_detail() -> None:
+def test_parse_ai_response_discards_http_error_payload() -> None:
     result = parse_ai_response(
         429,
         {"error": {"message": "rate limited"}},
@@ -20,20 +20,19 @@ def test_parse_ai_response_extracts_http_error_detail() -> None:
     assert not result.ok
     assert result.error_kind == "http"
     assert result.error_title == "请求过于频繁或触发限流"
-    assert result.error_detail == "rate limited"
+    assert "rate limited" not in repr(result)
 
 
 def test_parse_ai_response_rejects_invalid_json() -> None:
     result = parse_ai_response(
         200,
         None,
-        raw_text="not-json",
         valid_json=False,
     )
 
     assert not result.ok
     assert result.error_kind == "invalid_json"
-    assert result.error_detail == "not-json"
+    assert result.error_title == "接口响应不是有效 JSON"
 
 
 def test_parse_ai_response_rejects_missing_content() -> None:
@@ -41,4 +40,4 @@ def test_parse_ai_response_rejects_missing_content() -> None:
 
     assert not result.ok
     assert result.error_kind == "empty_reply"
-    assert "choices[0].message.content" in result.error_detail
+    assert result.error_title == "接口返回空内容"

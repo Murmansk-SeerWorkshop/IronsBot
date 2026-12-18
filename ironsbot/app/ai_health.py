@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Protocol
 
 from ironsbot.integrations.http.ai import AiApiSettings, check_ai_api
+from ironsbot.services.ai.responses import ai_api_error_title
 from ironsbot.services.error_diagnostics import DiagnosticFormatter, ErrorDiagnostic
 
 if TYPE_CHECKING:
@@ -56,7 +57,13 @@ async def check_configured_ai_api(
                     f"耗时：{result.elapsed_ms} ms",
                 )
                 return
-            failures.append(f"{label}：{result.error}")
+            status = result.status_code
+            reason = (
+                f"HTTP {status} {ai_api_error_title(status)}"
+                if status is not None
+                else "未收到有效响应"
+            )
+            failures.append(f"{label}：{reason}")
 
     startup_notice.add(
         "startup_ai_api_check",

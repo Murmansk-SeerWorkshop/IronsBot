@@ -120,8 +120,6 @@ def test_completion_returns_last_api_error_when_all_models_fail() -> None:
         provider="test",
         model="backup",
         error_kind="http",
-        error_title="接口返回异常",
-        error_detail="nope",
     )
 
 

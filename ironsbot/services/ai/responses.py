@@ -18,8 +18,14 @@ class AiResponseResult:
     provider: str = ""
     model: str = ""
     error_kind: AiResponseErrorKind | None = None
-    error_title: str = ""
-    error_detail: str = ""
+
+    @property
+    def error_title(self) -> str:
+        if self.error_kind == "invalid_json":
+            return "接口响应不是有效 JSON"
+        if self.error_kind == "empty_reply":
+            return "接口返回空内容"
+        return ai_api_error_title(self.status_code) if self.error_kind else ""
 
     @property
     def ok(self) -> bool:
@@ -60,23 +66,18 @@ def parse_ai_response(
     status_code: int,
     data: object,
     *,
-    raw_text: str = "",
     valid_json: bool = True,
 ) -> AiResponseResult:
     if status_code >= HTTP_BAD_REQUEST:
         return AiResponseResult(
             status_code=status_code,
             error_kind="http",
-            error_title=ai_api_error_title(status_code),
-            error_detail=_extract_error_detail(data, raw_text),
         )
 
     if not valid_json:
         return AiResponseResult(
             status_code=status_code,
             error_kind="invalid_json",
-            error_title="接口响应不是有效 JSON",
-            error_detail=raw_text[:300],
         )
 
     reply = extract_ai_reply(data)
@@ -84,18 +85,6 @@ def parse_ai_response(
         return AiResponseResult(
             status_code=status_code,
             error_kind="empty_reply",
-            error_title="接口返回空内容",
-            error_detail="choices[0].message.content 缺失或为空",
         )
 
     return AiResponseResult(status_code=status_code, reply=reply)
-
-
-def _extract_error_detail(data: object, raw_text: str) -> str:
-    if isinstance(data, dict):
-        error = data.get("error")
-        if isinstance(error, dict):
-            message = error.get("message") or error.get("code") or str(error)
-            return str(message)[:300]
-        return str(data)[:300]
-    return raw_text[:300]
