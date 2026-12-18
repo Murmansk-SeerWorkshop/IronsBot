@@ -499,7 +499,9 @@ class BiliTargetService:
             account_name = self.account_display_name(uid) or f"UID {uid}"
             lines.append(f"- {account_name}：{mode_display}{td_text}")
         manager = "群主/管理员可发送" if conversation.kind == "group" else "可发送"
-        lines.append(f"{manager}：B站推送模式 <账号别名|公开昵称|UID> <内容|链接|默认>")
+        lines.append(
+            f"{manager}：B站推送模式 <账号别名|公开昵称|UID:数字> <内容|链接|默认>"
+        )
         return "\n".join(lines)
 
     async def update_push_mode(  # noqa: PLR0911 - command errors return directly
@@ -515,30 +517,17 @@ class BiliTargetService:
         if rule is None:
             return "❌ 当前会话未开启 B站推送。"
 
-        configured_aliases = configured_account_alias_lookup(
-            self.config,
-            rule.aliases,
-        )
-        uid = configured_aliases.resolve_alias(account_ref).unique_value
-        if uid is None:
-            uid = (
-                self.account_names.public_name_alias_lookup(
-                    rule.uids,
-                )
-                .resolve_alias(account_ref)
-                .unique_value
-            )
-        if uid is None:
+        reference = account_ref.strip()
+        explicit = reference.lower().startswith(("uid:", "uid："))
+        matches = self._account_matches(rule, reference, explicit=explicit)
+        if not matches and not explicit:
             error = await self.prepare_account_names(conversation)
-            uid = (
-                self.account_names.public_name_alias_lookup(
-                    rule.uids,
-                )
-                .resolve_alias(account_ref)
-                .unique_value
-            )
-            if uid is None and error is not None:
+            matches = self._account_matches(rule, reference)
+            if not matches and error is not None:
                 return error
+        if len(matches) > 1:
+            return "❌ 匹配到多个 B站账号，请使用 UID:数字 指定账号。"
+        uid = next(iter(matches), None)
         if uid is None or self.mode_for_uid(conversation, uid) is None:
             return "❌ 当前会话没有订阅该 B站账号。\n可发送“B站账号”查看当前会话订阅。"
 
@@ -682,6 +671,21 @@ class BiliTargetService:
             return stored
         return category in configured.default_muted_categories
 
+    def _account_matches(
+        self, rule: BiliTargetRule, reference: str, *, explicit: bool = False
+    ) -> set[int]:
+        if explicit:
+            number = reference[4:].strip()
+            return {uid for uid in rule.uids if str(uid) == number}
+        aliases = configured_account_alias_lookup(self.config, rule.aliases)
+        names = self.account_names.public_name_alias_lookup(rule.uids)
+        return {
+            match.value
+            for index in (aliases, names)
+            for match in index.resolve_alias(reference).matches
+            if match.value in rule.uids
+        }
+
     def _subscription_label(self, uid: int) -> str:
         return bili_push_subscription_label(uid, self.account_display_name(uid))
 
@@ -691,7 +695,7 @@ class BiliTargetService:
 
 def _push_mode_usage() -> str:
     return (
-        "用法：B站推送模式 <账号别名|公开昵称|UID> <内容|链接|默认>\n"
+        "用法：B站推送模式 <账号别名|公开昵称|UID:数字> <内容|链接|默认>\n"
         "例：B站推送模式 赛尔号官号 链接\n"
         "例：B站推送模式 赛尔号官号 内容\n"
         "例：B站推送模式 赛尔号官号 默认"
