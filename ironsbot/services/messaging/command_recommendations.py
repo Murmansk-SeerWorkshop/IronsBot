@@ -19,6 +19,8 @@ if TYPE_CHECKING:
     from ironsbot.core.feature_policy import FeatureService
 
 _LOGGER = logging.getLogger(__name__)
+BASELINE_COMMIT = "70e5d51824f29f8366c5a4efc2ed0b443b26e497"
+MANIFEST_VERSION = 1
 _MANIFEST = (
     Path(__file__).resolve().parents[2] / "_generated/poke_command_introductions.json"
 )
@@ -27,7 +29,12 @@ _MANIFEST = (
 def load_introductions(path: Path = _MANIFEST) -> dict[str, datetime]:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-        valid_schema = raw.get("schema_version") == 1
+        version = raw.get("schema_version")
+        valid_schema = (
+            type(version) is int
+            and version == MANIFEST_VERSION
+            and raw.get("baseline_commit") == BASELINE_COMMIT
+        )
         introductions = {
             key: datetime.fromisoformat(value.replace("Z", "+00:00"))
             for key, value in raw["commands"].items()
