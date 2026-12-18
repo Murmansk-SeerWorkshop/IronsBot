@@ -172,7 +172,9 @@ def test_weekly_skill_and_revisions_are_plain_safe_and_not_repeated() -> None:
     assert "[color" not in html and "[sprite" not in html
     assert "&lt;b" not in html
     assert "攻击结束时" in html and "固定伤害" in html
-    assert "<del>" in html and "<ins>" in html and "&lt;安全&gt;" in html
+    assert '<span class="numeric-delete"><span>20</span></span>' in html
+    assert '<span class="numeric-insert"><span>30</span></span>' in html
+    assert "<del>" not in html and "<ins>" in html and "&lt;安全&gt;" in html
 
 
 def test_html_in_source_is_escaped_after_plain_text_comparison() -> None:
