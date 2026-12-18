@@ -8,6 +8,9 @@ on:
             - ".github/workflows/docker-release.yml"
             - "docker-compose.yml"
             - "tests/test_docker_release_workflow.py"
+            - "tests/test_docker_deployment.py"
+            - "ironsbot/integrations/docker/**"
+            - "ironsbot/integrations/storage/sqlite_handoff.py"
             - "ironsbot/app/*composition.py"
             - "ironsbot/app/lifecycle.py"
             - "ironsbot/services/seer/render*.py"
@@ -40,7 +43,7 @@ jobs:
             - name: Verify Compose isolation and release scripts without publishing
               run: |
                   docker compose version
-                  uv run --no-sync pytest -q --tb=short -rs tests/test_docker_release_workflow.py
+                  uv run --no-sync pytest -q --tb=short -rs tests/test_docker_release_workflow.py tests/test_docker_deployment.py
             - name: Verify native callbacks, PNG parity and symlink safety
               env:
                   IRONSBOT_NATIVE_RENDER_TESTS: "1"
