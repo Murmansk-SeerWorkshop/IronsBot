@@ -240,6 +240,160 @@ def test_unbound_quota_omits_upgrade_hint_when_binding_does_not_increase_limit(
     assert "成功查询时可按提示设为默认米米号" not in denied.message
 
 
+@pytest.mark.parametrize(
+    "actor", [ACTOR, ActorRef(Platform.QQ_OFFICIAL, "openid", account_id="app")]
+)
+def test_binding_inherits_unbound_usage_without_charging_other_buckets(
+    tmp_path: Path, actor: ActorRef
+) -> None:
+    bindings = SqlitePlayerBindingStore(tmp_path / "bindings.sqlite")
+    quota = _quota(tmp_path, bindings)
+    assert quota.consume(
+        actor=actor, player_id=OTHER_PLAYER_ID, action_key="player"
+    ).allowed
+    bindings.bind(
+        actor=actor,
+        player_id=DEFAULT_PLAYER_ID,
+        player_nick="tester",
+        changed_at=NOW,
+    )
+    assert quota.consume(
+        actor=actor, player_id=DEFAULT_PLAYER_ID, action_key="peak"
+    ).allowed
+    for evaluate in (quota.check, quota.consume):
+        decision = evaluate(
+            actor=actor, player_id=DEFAULT_PLAYER_ID, action_key="collection"
+        )
+        assert not decision.allowed
+        assert "默认米米号" in decision.message
+    assert quota.consume(
+        actor=actor, player_id=OTHER_PLAYER_ID, action_key="player"
+    ).allowed
+    assert not quota.consume(
+        actor=actor, player_id=OTHER_PLAYER_ID, action_key="player"
+    ).allowed
+    assert quota.consume(
+        actor=actor, player_id=OTHER_PLAYER_ID, action_key="peak"
+    ).allowed
+    rank = quota.reserve_rank(actor)
+    assert rank and rank.allowed
+    quota.finish_rank(rank, charge=True)
+
+
+def test_existing_player_scope_rows_are_summed_without_double_counting(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "limits.sqlite"
+    store = SqlitePlayerQueryLimitStore(path)
+    limit = 4
+    scopes = ("unbound", "bound_default", "bound_default", "unbound", "unbound")
+    for index, scope in enumerate(scopes):
+        if index == _LIVE_QUERY_LIMIT:
+            store = SqlitePlayerQueryLimitStore(path)
+        usage = store.consume(
+            local_date=NOW.date(),
+            actor=ACTOR,
+            scope=scope,
+            player_id=0,
+            action_key="all",
+            limit=limit,
+        )
+        assert usage.allowed == (index < limit)
+        assert usage.used_count == min(index + 1, limit)
+    for scope in ("unbound", "bound_default"):
+        status = store.status(
+            local_date=NOW.date(),
+            actor=ACTOR,
+            scope=scope,
+            player_id=0,
+            action_key="all",
+            limit=limit,
+        )
+        assert not status.allowed
+        assert status.used_count == limit
+
+
+@pytest.mark.parametrize("charge_first", [True, False])
+def test_player_reservation_survives_binding_and_reverse_settlement(
+    tmp_path: Path, *, charge_first: bool
+) -> None:
+    bindings = SqlitePlayerBindingStore(tmp_path / "bindings.sqlite")
+    quota = _quota(tmp_path, bindings)
+    first = quota.reserve_player_rank(ACTOR, OTHER_PLAYER_ID, "rank:peak")
+    assert first and first.allowed
+    bindings.bind(
+        actor=ACTOR,
+        player_id=DEFAULT_PLAYER_ID,
+        player_nick="tester",
+        changed_at=NOW,
+    )
+    second = quota.reserve_player_rank(ACTOR, DEFAULT_PLAYER_ID, "rank:peak")
+    assert second and second.allowed
+    blocked = quota.reserve_player_rank(ACTOR, DEFAULT_PLAYER_ID, "rank:peak")
+    assert blocked and not blocked.allowed
+    for evaluate in (quota.check, quota.consume):
+        assert not evaluate(
+            actor=ACTOR, player_id=DEFAULT_PLAYER_ID, action_key="player"
+        ).allowed
+
+    quota.finish_rank(second, charge=True)
+    assert not quota.check(
+        actor=ACTOR, player_id=DEFAULT_PLAYER_ID, action_key="player"
+    ).allowed
+    quota.finish_rank(first, charge=charge_first)
+    quota.finish_rank(first, charge=True)
+    decision = quota.consume(
+        actor=ACTOR, player_id=DEFAULT_PLAYER_ID, action_key="player"
+    )
+    assert decision.allowed is not charge_first
+    assert not quota.check(
+        actor=ACTOR, player_id=DEFAULT_PLAYER_ID, action_key="peak"
+    ).allowed
+
+
+def test_verified_identity_shares_player_usage_and_pending_after_binding(
+    tmp_path: Path,
+) -> None:
+    identities = IdentityPrincipalService()
+    official = ActorRef(Platform.QQ_OFFICIAL, "openid", account_id="app")
+    unrelated = ActorRef(Platform.QQ_OFFICIAL, "openid", account_id="other")
+    identities.register_identity_link(
+        CrossPlatformIdentityLink(
+            ACTOR.id, OfficialIdentity("app", "user", "openid"), 1.0
+        )
+    )
+    state = tmp_path / "state.sqlite"
+    bindings = SqlitePlayerBindingStore(state, principal_for=identities.actor_principal)
+    quota = PlayerQueryQuotaService(
+        cast("Any", _config()),
+        bindings,
+        _Features(),
+        SqlitePlayerQueryLimitStore(state, principal_for=identities.actor_principal),
+        now=lambda: NOW,
+    )
+    ticket = quota.reserve_player_rank(official, OTHER_PLAYER_ID, "rank:peak")
+    assert ticket and ticket.allowed
+    bindings.bind(
+        actor=ACTOR,
+        player_id=DEFAULT_PLAYER_ID,
+        player_nick="tester",
+        changed_at=NOW,
+    )
+    assert quota.consume(
+        actor=ACTOR, player_id=DEFAULT_PLAYER_ID, action_key="player"
+    ).allowed
+    assert not quota.check(
+        actor=official, player_id=DEFAULT_PLAYER_ID, action_key="peak"
+    ).allowed
+    quota.finish_rank(ticket, charge=True)
+    assert not quota.consume(
+        actor=ACTOR, player_id=DEFAULT_PLAYER_ID, action_key="peak"
+    ).allowed
+    assert quota.consume(
+        actor=unrelated, player_id=DEFAULT_PLAYER_ID, action_key="player"
+    ).allowed
+
+
 def test_bound_default_budget_is_shared_by_player_actions(tmp_path: Path) -> None:
     bindings = SqlitePlayerBindingStore(tmp_path / "bindings.sqlite")
     bindings.bind(
@@ -843,7 +997,7 @@ def test_exhausted_shortcut_returns_valid_detail_cache_without_live_lookup(
     ).allowed
 
 
-def test_initial_binding_choice_uses_the_default_player_quota(
+def test_initial_binding_choice_inherits_usage_and_charges_once(
     tmp_path: Path,
 ) -> None:
     bindings = SqlitePlayerBindingStore(tmp_path / "bindings.sqlite")
@@ -882,7 +1036,7 @@ def test_initial_binding_choice_uses_the_default_player_quota(
         ).allowed
 
         service.record_returned_query(ACTOR, pending)
-        assert quota.consume(
+        assert not quota.consume(
             actor=ACTOR,
             player_id=DEFAULT_PLAYER_ID,
             action_key="peak",
