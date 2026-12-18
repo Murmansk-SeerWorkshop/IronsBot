@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from ironsbot.core.delivery_attempt import delivery_execution
 from ironsbot.core.outbound import (
     BinaryImagePart,
     DeliveryFailureKind,
@@ -20,6 +21,7 @@ from ironsbot.integrations.storage.bilibili_delivery_ledger import (
     SqliteDynamicDeliveryLedger,
 )
 from ironsbot.integrations.storage.sqlite import SqliteDatabase
+from ironsbot.services.bilibili.delivery_lifecycle import DeliveryOwnershipLostError
 from ironsbot.services.bilibili.outbound_delivery import BilibiliDynamicOutboundSender
 from ironsbot.services.bilibili.target_models import BiliPushTargets
 from tests.test_bilibili_outbound_delivery import _item
@@ -161,6 +163,58 @@ def test_offline_and_empty_cycles_do_not_consume_budget(
     for stage in ("link", "text", "image"):
         ledger.skip_stage(key, TARGET, stage)
     assert not ledger.begin_round(key)
+
+
+def test_replaced_owner_cannot_change_stage_deadlines_or_defer(
+    tmp_path: Path,
+    clock: SimpleNamespace,
+) -> None:
+    ledger = SqliteDynamicDeliveryLedger(tmp_path / "ledger.sqlite")
+    item = _item()
+    key = item["id_str"]
+    ledger.prepare(item, int(clock.now), 123, BiliPushTargets([TARGET], [], [], []), ())
+    assert ledger.acquire_execution(key, "old")
+    marker = delivery_execution.set((key, "old"))
+    try:
+        clock.now += 31
+        assert ledger.acquire_execution(key, "new")
+        with pytest.raises(DeliveryOwnershipLostError):
+            ledger.start_stage(key, TARGET, "link")
+        assert not ledger.claim(key, TARGET, "link")
+
+        replacement = delivery_execution.set((key, "new"))
+        try:
+            assert ledger.start_stage(key, TARGET, "link") > 0
+        finally:
+            delivery_execution.reset(replacement)
+
+        def snapshot() -> tuple[Any, ...]:
+            with SqliteDatabase(ledger.path).connect() as db:
+                row = db.execute(
+                    "SELECT state,started_at,deadline_at,result,next_retry "
+                    "FROM stages WHERE dynamic_id=? AND stage='link'",
+                    (key,),
+                ).fetchone()
+                assert row is not None
+                return tuple(row)
+
+        before = snapshot()
+        assert before[2] > clock.now
+        ledger.defer_stage(
+            key,
+            TARGET,
+            "link",
+            SendResult(
+                delivered=False,
+                error_code="account_offline",
+                failure_kind=DeliveryFailureKind.TRANSPORT_UNAVAILABLE,
+            ),
+        )
+        assert snapshot() == before
+        ledger.expire_stage(key, TARGET, "link")
+        assert snapshot() == before
+    finally:
+        delivery_execution.reset(marker)
 
 
 def test_exhausted_units_cannot_open_new_rounds(
