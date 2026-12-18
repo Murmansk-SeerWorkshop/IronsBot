@@ -114,6 +114,29 @@ def write_record(path: Path, record: dict[str, Any]) -> None:
     temporary.replace(path)
 
 
+def _commit_verified(path: Path, record: dict[str, Any]) -> None:
+    completed = {**record, "phase": "succeeded", "completed_at": time.time()}
+    completed.pop("old_container", None)
+    try:
+        write_record(path, completed)
+    except OSError:
+        try:
+            write_record(path, completed)
+        except OSError as exc:
+            message = "Deployment verified but not committed; backups retained"
+            raise DeploymentError(message) from exc
+
+
+def _pending_verification(path: Path) -> dict[str, Any] | None:
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    if isinstance(record, dict) and record.get("phase") == "verifying":
+        return record
+    return None
+
+
 def recovery_record(path: Path, record: dict[str, Any]) -> None:
     """A full disk must never prevent restarting the previous container."""
     try:
@@ -296,6 +319,82 @@ async def owned_deployment_images(
     return target
 
 
+async def _resume_verified(  # noqa: PLR0913 - explicit transaction identity
+    client: httpx.AsyncClient,
+    pending: dict[str, Any],
+    old: dict[str, Any],
+    record_path: Path,
+    validate: Callable[..., Awaitable[dict[str, Any]]],
+    *,
+    name: str,
+    image_id: str,
+    handoff: bool,
+) -> bool:
+    # Rollback can finish while a full disk still prevents recovery_record writes.
+    source = pending.get("old_container")
+    if (
+        isinstance(source, dict)
+        and pending.get("container_name") == name
+        and source.get("Id") == old["Id"] == pending.get("source_id")
+        and old["Image"] == source.get("Image")
+        and old["Id"] != pending.get("new_id")
+    ):
+        restored = await validate(client, name, old["Image"])
+        if restored.get("Id") != old["Id"]:
+            message = "Restored container identity changed during verification"
+            raise DeploymentError(message)
+        pending.pop("old_container")
+        pending.update(phase="rolled_back", completed_at=time.time())
+        write_record(record_path, pending)
+        return False
+    transaction = (old["Config"].get("Labels") or {}).get(TRANSACTION_LABEL)
+    if (
+        not transaction
+        or transaction != pending.get("transaction_id")
+        or pending.get("container_name") != name
+        or old["Id"] != pending.get("new_id")
+        or old["Image"] != pending.get("target_image_id")
+        or old["Image"] != image_id
+        or handoff
+    ):
+        message = "Pending deployment requires recovery before a new handoff"
+        raise DeploymentError(message)
+    verified = await validate(client, name, image_id)
+    if verified.get("Id") != old["Id"]:
+        message = "Pending deployment identity changed during verification"
+        raise DeploymentError(message)
+    _commit_verified(record_path, pending)
+    logger.warning("Recovered deployment commit; previous backups retained")
+    return True
+
+
+def _prepare_record(  # noqa: PLR0913 - deployment recovery metadata
+    old: dict[str, Any],
+    name: str,
+    image_id: str,
+    backup: str,
+    configuration: ConfigurationHandoff | None,
+    database: SqliteHandoff | None,
+) -> dict[str, Any]:
+    record = {
+        "phase": "preparing",
+        "container_name": name,
+        "source_id": old["Id"],
+        "source_hostname": old["Config"].get("Hostname", ""),
+        "target_image_id": image_id,
+        "backup_name": backup,
+        "created_at": time.time(),
+        "old_container": old,
+    }
+    if configuration is not None:
+        record["configuration_target"] = str(configuration.target)
+        record["configuration_backup"] = str(configuration.backup)
+    if database is not None:
+        record["database_target"] = str(database.target)
+        record["database_backup"] = str(database.snapshot)
+    return record
+
+
 async def deploy(  # noqa: C901, PLR0913, PLR0915 - explicit supervised transaction
     client: httpx.AsyncClient,
     *,
@@ -309,6 +408,17 @@ async def deploy(  # noqa: C901, PLR0913, PLR0915 - explicit supervised transact
 ) -> bool:
     old = await inspect_container(client, name)
     target = await owned_deployment_images(client, old, image)
+    if pending := _pending_verification(record_path):
+        return await _resume_verified(
+            client,
+            pending,
+            old,
+            record_path,
+            validate,
+            name=name,
+            image_id=target.image_id,
+            handoff=configuration is not None or database is not None,
+        )
     if old["Image"] == target.image_id and configuration is None and database is None:
         await validate(client, name, target.image_id)
         await cleanup_images(
@@ -316,22 +426,9 @@ async def deploy(  # noqa: C901, PLR0913, PLR0915 - explicit supervised transact
         )
         return True
     backup = f"{name}-rollback-{old['Id'][:12]}"
-    record = {
-        "phase": "preparing",
-        "container_name": name,
-        "source_id": old["Id"],
-        "source_hostname": old["Config"].get("Hostname", ""),
-        "target_image_id": target.image_id,
-        "backup_name": backup,
-        "created_at": time.time(),
-        "old_container": old,
-    }
-    if configuration is not None:
-        record["configuration_target"] = str(configuration.target)
-        record["configuration_backup"] = str(configuration.backup)
-    if database is not None:
-        record["database_target"] = str(database.target)
-        record["database_backup"] = str(database.snapshot)
+    record = _prepare_record(
+        old, name, target.image_id, backup, configuration, database
+    )
     write_record(record_path, record)
     new_id = ""
     renamed = False
@@ -389,10 +486,8 @@ async def deploy(  # noqa: C901, PLR0913, PLR0915 - explicit supervised transact
         record.pop("old_container", None)
         recovery_record(record_path, record)
         return False
-    record.update(phase="succeeded", completed_at=time.time())
-    record.pop("old_container", None)
     # Success is committed before cleanup; cleanup failure must not roll it back.
-    write_record(record_path, record)
+    _commit_verified(record_path, record)
     try:
         if configuration is not None:
             configuration.finish()
