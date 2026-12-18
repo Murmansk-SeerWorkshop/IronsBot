@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, cast
 
 from ironsbot.config.models.features import HelpConfig
 from ironsbot.config.qq_references import QQReferenceResolver
@@ -11,7 +12,13 @@ from ironsbot.core.command_catalog import (
 from ironsbot.core.help import DIRECT_COMMAND_HELP_HINT_TEXT
 from ironsbot.core.platform import ActorRef, ConversationRef, Platform
 from ironsbot.core.plugin_install import PluginContribution
+from ironsbot.services.messaging.command_recommendations import (
+    CommandRecommendationService,
+)
 from ironsbot.services.messaging.poke_reply import PokeReplyService
+
+if TYPE_CHECKING:
+    from ironsbot.core.feature_policy import FeatureService
 
 
 @dataclass(slots=True)
@@ -193,15 +200,6 @@ def _service(
 ) -> PokeReplyService:
     catalog = _catalog()
 
-    def candidates(context: CommandContext, ignored_plugins: tuple[str, ...]):
-        if features is None:
-            return ()
-        return catalog.poke_candidates_for_context(
-            context,
-            features,
-            ignored_plugins=ignored_plugins,
-        )
-
     config = config or HelpConfig()
     references = QQReferenceResolver(
         group_aliases=group_aliases or {},
@@ -217,8 +215,11 @@ def _service(
             references.group_conversation_ref(target, location="test"): message
             for target, message in config.poke_replies.items()
         },
-        candidates=candidates,
-        chooser=lambda candidates: candidates[0],
+        recommend=CommandRecommendationService(
+            catalog, cast("FeatureService", features), config, {}
+        ).recommend
+        if features
+        else None,
     )
 
 

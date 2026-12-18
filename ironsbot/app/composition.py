@@ -33,7 +33,6 @@ from ironsbot.app.resources import ApplicationResources
 from ironsbot.app.seer_composition import build_seer_components
 from ironsbot.core.command_catalog import (
     CommandCatalog,
-    CommandContext,
     feature_is_visible,
 )
 from ironsbot.core.features import Feature
@@ -525,14 +524,9 @@ def build_application(settings: Settings) -> Application:  # noqa: PLR0915
         errors=command_errors,
     )
 
-    def poke_reply_candidates(
-        context: CommandContext, ignored_plugins: tuple[str, ...]
-    ):
-        return command_catalog.poke_candidates_for_context(
-            context,
-            features,
-            ignored_plugins=ignored_plugins,
-        )
+    recommendations = CommandRecommendationService(
+        command_catalog, features, settings.features.help
+    )
 
     from ironsbot.services.portable_menu_access import (
         explicit_command_resolver,
@@ -606,14 +600,12 @@ def build_application(settings: Settings) -> Application:  # noqa: PLR0915
                     settings.features.help.poke_replies.items()
                 )
             },
-            candidates=poke_reply_candidates,
+            recommend=recommendations.recommend,
         ),
         addressed_input_hints=AddressedInputHintService(
             window_seconds=settings.features.help.hint_window_seconds,
             max_per_window=settings.features.help.hint_max_per_window,
-            recommendations=CommandRecommendationService(
-                command_catalog, features, settings.features.help
-            ),
+            recommendations=recommendations,
         ),
         red_packet_notice=RedPacketNoticeService(
             settings.messaging.red_packet_notice, admin_notices
