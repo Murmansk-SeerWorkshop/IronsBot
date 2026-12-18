@@ -93,7 +93,15 @@ def checked_install(self, router):
     return original_install(self, router)
 Application.install = checked_install
 from scripts.generate_poke_command_introductions import _command_ids
+import os
+import time
+os.environ["TZ"] = "UTC"
+if hasattr(time, "tzset"):
+    time.tzset()
+before = os.getcwd(), os.environ.get("APP_CONFIG_PATH"), time.tzname
 assert _command_ids()
+assert os.environ["TZ"] == "UTC"
+assert before == (os.getcwd(), os.environ.get("APP_CONFIG_PATH"), time.tzname)
 assert render_resources_checked
 assert not any(name.startswith("nonebot.") for name in sys.modules)
 print("SHARED_INGRESS_OK")

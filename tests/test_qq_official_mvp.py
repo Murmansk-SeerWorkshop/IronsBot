@@ -3782,6 +3782,7 @@ check_on_startup = false
     environment.update(
         {
             "APP_CONFIG_PATH": str(config_path),
+            "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
             "APP_SECRET_10001": "example-secret",
         }
     )
@@ -3799,7 +3800,7 @@ check_on_startup = false
                 "print('QQ_OFFICIAL_BOOTSTRAP_OK')"
             ),
         ],
-        cwd=Path(__file__).resolve().parents[1],
+        cwd=tmp_path,
         env=environment,
         capture_output=True,
         text=True,
