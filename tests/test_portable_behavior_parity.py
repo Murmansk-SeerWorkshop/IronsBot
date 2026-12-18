@@ -13,6 +13,7 @@ from ironsbot.core.feature_policy import FeatureService
 from ironsbot.core.message_input import MessageInputContext
 from ironsbot.core.outbound import (
     BinaryImagePart,
+    DeliveryFailureKind,
     MentionPart,
     OutboundMessage,
     SendResult,
@@ -193,12 +194,30 @@ async def test_team_confirmation_has_independent_owner_and_single_commit(
     assert not store.has_prompted_conversation(context.message.conversation)
     retry = subscription_confirmation(service, details, context, sessions, suggestion)
     assert retry.prompt is not None
+    errors = Mock(report=AsyncMock(side_effect=asyncio.CancelledError))
+    failure = SendResult(
+        delivered=False,
+        error_code="test",
+        failure_kind=DeliveryFailureKind.TRANSPORT_UNAVAILABLE,
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await CommandReplyDelivery(sessions, errors).deliver(
+            context, PortableReply(retry), AsyncMock(return_value=failure)
+        )
+    retry = subscription_confirmation(service, details, context, sessions, suggestion)
+    assert retry.prompt is not None
     delivered = SendResult(delivered=True, message_id="123")
     sessions.record_delivery(context, menu, delivered)
     assert not store.has_prompted_conversation(context.message.conversation)
     menu = retry
     sessions.record_delivery(context, menu, delivered)
     assert store.has_prompted_conversation(context.message.conversation)
+    assert (
+        subscription_confirmation(
+            service, details, other, sessions, replace(suggestion, actor=other_actor)
+        )
+        == details
+    )
     assert menu.prompt is not None
     assert menu.prompt.choices[-1].label == "取消"
     stranger = replace(

@@ -35,6 +35,7 @@ def subscription_confirmation(
         sessions.delivery_pending(context, _DELIVERY_KEY)
         or offer.actor != context.message.actor
         or offer.conversation != context.message.conversation
+        or not service.can_present_offer(offer)
     ):
         return message
     pending: TeamResourceSubscriptionPrompt | None = None

@@ -134,6 +134,9 @@ class FakeHeadless:
 
 
 class FakeTeamResource:
+    def can_present_offer(self, _offer: TeamSubscriptionOffer) -> bool:
+        return True
+
     def __init__(self) -> None:
         self.offered = False
 

@@ -178,6 +178,9 @@ class TeamResourceService:
             conversation, actor, team_id, team_name.strip(), text
         )
 
+    def can_present_offer(self, offer: TeamSubscriptionOffer) -> bool:
+        return not self._store.has_prompted_conversation(offer.conversation)
+
     def commit_offer(self, offer: TeamSubscriptionOffer) -> None:
         self._store.mark_conversation_prompted(
             conversation=offer.conversation,
