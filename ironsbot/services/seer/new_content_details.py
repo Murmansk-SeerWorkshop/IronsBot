@@ -51,7 +51,15 @@ class NewContentDetailService:
         if item not in snapshot.items:
             raise NewContentSnapshotChangedError
         with self.selection_scope(snapshot):
-            return await self._select(item, execution_identity)
+            detail = await self._select(item, execution_identity)
+        if detail is not None:
+            return detail
+        description = item.payload.get("description")
+        if isinstance(description, str) and (
+            text := plain_weekly_text(description).strip()
+        ):
+            return f"{item.name}（发布说明）\n{text}"
+        return None
 
     async def _select(
         self, item: NewContentItem, execution_identity: ExecutionIdentity | None

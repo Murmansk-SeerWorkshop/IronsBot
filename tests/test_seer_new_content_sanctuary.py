@@ -229,6 +229,28 @@ async def test_detail_scope_validates_before_lookup_and_before_result(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("description", ["说明内容", "  ", None, 123])
+async def test_only_missing_detail_uses_snapshot_description(
+    description: object,
+) -> None:
+    item = NewContentItem("pet", 9, "测试", 9, {"description": description})
+    dependencies = Mock()
+    dependencies.pet.select_info = AsyncMock(return_value=QueryResult())
+    service = NewContentDetailService(
+        dependencies.pet,
+        dependencies.mintmark,
+        dependencies.equipment,
+        dependencies.autocard,
+        _selection_scope,
+    )
+    expected = "测试（发布说明）\n说明内容" if description == "说明内容" else None
+    assert await service.select(_menu_snapshot(item), item) == expected
+    dependencies.pet.select_info.side_effect = RuntimeError("lookup failed")
+    with pytest.raises(RuntimeError, match="lookup failed"):
+        await service.select(_menu_snapshot(item), item)
+
+
+@pytest.mark.asyncio
 async def test_detail_rejects_item_from_another_menu_without_starting_scope() -> None:
     item = NewContentItem("pet", 9, "test", 9, {})
     other = NewContentItem("pet", 10, "other", 10, {})
