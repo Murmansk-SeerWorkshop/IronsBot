@@ -174,7 +174,8 @@ async def test_cleanup_is_scoped_reference_safe_and_multitag_idempotent() -> Non
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "failure", [None, "target", "rollback", "cleanup", "absent", "lost", "foreign"]
+    "failure",
+    [None, "target", "rollback", "cleanup", "absent", "lost", "late", "foreign"],
 )
 @pytest.mark.parametrize("with_configuration", [False, True])
 async def test_deployment_commit_rollback_and_cleanup(  # noqa: C901, PLR0915 - transaction fault matrix
@@ -207,12 +208,26 @@ async def test_deployment_commit_rollback_and_cleanup(  # noqa: C901, PLR0915 - 
         assert body["Env"] == ["SECRET=fictional"]
         assert body["HostConfig"] == old["HostConfig"]
         active = container("new", "sha256:new")
-        if failure in {"absent", "lost", "foreign"}:
+        if failure in {"absent", "lost", "late", "foreign"}:
             active["Name"] = "/ironsbot"
-            active["Config"]["Labels"] = body["Labels"] if failure == "lost" else {}
+            active["Config"]["Labels"] = (
+                body["Labels"] if failure in {"lost", "late"} else {}
+            )
             msg = "lost create response"
             raise httpx.ReadTimeout(msg)
         return httpx.Response(201, json={"Id": "new"})
+
+    def inspect_response(path: str) -> httpx.Response:
+        late = (
+            failure == "late" and calls.count(("POST", "/containers/old/rename")) == 1
+        )
+        if (
+            (failure == "absent" or late)
+            and path == "/containers/ironsbot/json"
+            and ("POST", "/containers/create") in calls
+        ):
+            return httpx.Response(404)
+        return httpx.Response(200, json=active)
 
     def handle(request: httpx.Request) -> httpx.Response:  # noqa: PLR0911 - fake Docker endpoints
         nonlocal active
@@ -236,15 +251,16 @@ async def test_deployment_commit_rollback_and_cleanup(  # noqa: C901, PLR0915 - 
                         "Config": {"Labels": {SOURCE_LABEL: SOURCE}},
                     },
                 )
-            if (
-                failure == "absent"
-                and path == "/containers/ironsbot/json"
-                and ("POST", "/containers/create") in calls
-            ):
-                return httpx.Response(404)
-            return httpx.Response(200, json=active)
+            return inspect_response(path)
         if path == "/containers/create":
             return create(json.loads(request.content))
+        if (
+            failure == "late"
+            and path == "/containers/old/rename"
+            and ("POST", "/containers/create") in calls
+            and ("DELETE", "/containers/new") not in calls
+        ):
+            return httpx.Response(409)
         if path == "/containers/old/start":
             assert config.read_text(encoding="utf-8") == "old config"
             with sqlite3.connect(sample_path) as sample:
@@ -297,7 +313,7 @@ async def test_deployment_commit_rollback_and_cleanup(  # noqa: C901, PLR0915 - 
                 validate=validate,
                 configuration=handoff,
                 database=database_handoff,
-            ) is (failure not in {"target", "absent", "lost"})
+            ) is (failure not in {"target", "absent", "lost", "late"})
     record = json.loads(record_path.read_text())
     if failure in {"rollback", "foreign"}:
         assert record["phase"] == "rollback_failed"
@@ -305,10 +321,10 @@ async def test_deployment_commit_rollback_and_cleanup(  # noqa: C901, PLR0915 - 
         if failure == "foreign":
             assert ("POST", "/containers/new/stop") not in calls
             assert ("DELETE", "/containers/new") not in calls
-    elif failure in {"absent", "lost"}:
+    elif failure in {"absent", "lost", "late"}:
         assert record["phase"] == "rolled_back"
         assert validations == ["sha256:old"]
-        assert (("DELETE", "/containers/new") in calls) == (failure == "lost")
+        assert (("DELETE", "/containers/new") in calls) == (failure != "absent")
     elif failure == "target":
         assert record["phase"] == "rolled_back"
         assert validations == ["sha256:new", "sha256:old"]
