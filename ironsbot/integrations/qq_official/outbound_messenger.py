@@ -125,6 +125,14 @@ class QQOfficialOutboundMessenger:
                 "QQ Official target belongs to another bot account",
                 DeliveryFailureKind.PERMANENT,
             )
+        denied = await self._proactive_denial(conversation)
+        if denied is not None:
+            return denied
+        return await self._deliver(conversation, message)
+
+    async def _proactive_denial(
+        self, conversation: ConversationRef
+    ) -> SendResult | None:
         if not self._selected_for_proactive(conversation):
             return _failure(
                 "account_not_selected",
@@ -147,7 +155,7 @@ class QQOfficialOutboundMessenger:
                 "QQ Official recipient disabled proactive messages",
                 DeliveryFailureKind.PERMANENT,
             )
-        return await self._deliver(conversation, message)
+        return None
 
     async def reply(
         self,
@@ -194,6 +202,19 @@ class QQOfficialOutboundMessenger:
             conversation_kind=conversation.kind,
             conversation_id=conversation.id,
         )
+
+    async def _fallback_denial(
+        self, conversation: ConversationRef, reason: str | None
+    ) -> SendResult | None:
+        if reason not in {"expired", "limit_exceeded"} or not self._proactive_enabled(
+            conversation
+        ):
+            return _failure(
+                f"passive_reply_{reason}",
+                "QQ Official passive reply sequence could not be allocated",
+                DeliveryFailureKind.PERMANENT,
+            )
+        return await self._proactive_denial(conversation)
 
     async def _deliver(
         self,
@@ -254,12 +275,9 @@ class QQOfficialOutboundMessenger:
                 allocation_reason = allocation.reason
                 allocation_sequence = allocation.sequence
             if allocation_sequence is None:
-                if not self._proactive_enabled(conversation):
-                    return _failure(
-                        f"passive_reply_{allocation_reason}",
-                        "QQ Official passive reply window or limit was exhausted",
-                        DeliveryFailureKind.PERMANENT,
-                    )
+                denied = await self._fallback_denial(conversation, allocation_reason)
+                if denied is not None:
+                    return denied
                 message_id = None
             else:
                 message_sequence = allocation_sequence
