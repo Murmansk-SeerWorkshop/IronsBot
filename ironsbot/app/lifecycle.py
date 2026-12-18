@@ -23,10 +23,13 @@ if TYPE_CHECKING:
 
 T = TypeVar("T")
 logger = logging.getLogger(__name__)
+_OWNER_CLOSED = "Application task owner is closed"
 
 
 @dataclass(slots=True)
 class TaskOwner:
+    _closing: bool = field(default=False, init=False, repr=False)
+    _closed: bool = field(default=False, init=False, repr=False)
     tasks: set[asyncio.Task[Any]] = field(default_factory=set)
     _draining: set[asyncio.Task[Any]] = field(
         default_factory=set, init=False, repr=False
@@ -38,6 +41,16 @@ class TaskOwner:
         *,
         name: str,
     ) -> asyncio.Task[T]:
+        return self._spawn(coroutine, name=name, draining=False)
+
+    def _spawn(
+        self, coroutine: Coroutine[Any, Any, T], *, name: str, draining: bool
+    ) -> asyncio.Task[T]:
+        if self._closed or (
+            self._closing and (not draining or asyncio.current_task() not in self.tasks)
+        ):
+            coroutine.close()
+            raise RuntimeError(_OWNER_CLOSED)
         task = asyncio.create_task(coroutine, name=name)
         self.tasks.add(task)
         task.add_done_callback(self._finished)
@@ -46,7 +59,7 @@ class TaskOwner:
     def create_draining(
         self, coroutine: Coroutine[Any, Any, T], *, name: str
     ) -> asyncio.Task[T]:
-        task = self.create(coroutine, name=name)
+        task = self._spawn(coroutine, name=name, draining=True)
         self._draining.add(task)
         return task
 
@@ -64,14 +77,21 @@ class TaskOwner:
             )
 
     async def cancel_all(self) -> None:
-        tasks = tuple(self.tasks)
-        for task in tasks:
-            if task not in self._draining:
-                task.cancel()
-        if tasks:
+        # Cancellation handlers may submit cleanup transactions of their own.
+        while self.tasks:
+            tasks = tuple(self.tasks)
+            for task in tasks:
+                if task not in self._draining:
+                    task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-        self.tasks.clear()
-        self._draining.clear()
+            # Already finished children may still have their callbacks queued.
+            self.tasks.difference_update(tasks)
+            self._draining.difference_update(tasks)
+
+    async def close(self) -> None:
+        self._closing = True
+        await self.cancel_all()
+        self._closed = True
 
 
 @dataclass(slots=True)
@@ -167,7 +187,7 @@ class ApplicationLifecycle:
             "shutdown",
             tuple(reversed(self.shutdown_hooks)),
         )
-        await self.task_owner.cancel_all()
+        await self.task_owner.close()
         self.connected_accounts.clear()
         await self._run_lifecycle_hooks(
             "resource_shutdown",
