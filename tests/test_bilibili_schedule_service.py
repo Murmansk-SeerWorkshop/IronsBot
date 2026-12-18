@@ -68,6 +68,15 @@ def test_auto_check_due_uses_polling_interval() -> None:
     assert not auto_check_due(state, polling, _at(8, 4, 59))
 
 
+def test_multi_day_poll_keeps_full_interval_across_midnights() -> None:
+    polling = BiliPollingConfig(default_minutes=2880, windows=[])
+    start = _at(23, 59, 30)
+    state = AutoCheckState(last_checked_at=start)
+    assert not auto_check_due(state, polling, start + timedelta(days=1))
+    assert not auto_check_due(state, polling, start + timedelta(days=2, seconds=-1))
+    assert auto_check_due(state, polling, start + timedelta(days=2))
+
+
 def test_delayed_poll_does_not_shift_slots_across_midnight() -> None:
     polling = BiliPollingConfig(
         windows=[BiliIntervalWindow(start="23:57", end="00:10", minutes=4)]

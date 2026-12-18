@@ -87,6 +87,9 @@ def auto_check_due(
         return True
 
     interval, anchor = _polling_slot(polling, now)
+    # A daily wall-clock anchor cannot represent multi-day intervals.
+    if interval * 60 >= _SECONDS_PER_DAY:
+        return (now - state.last_checked_at).total_seconds() >= interval * 60
     # A window crossing midnight retains the previous day's anchor.
     elapsed = (
         now.hour * 3600 + now.minute * 60 + now.second - anchor
