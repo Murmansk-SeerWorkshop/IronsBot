@@ -313,11 +313,20 @@ async def test_render_new_content_menu_uses_category_specific_thumbnails(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("resource_id", "valid"),
+    [(5000, True), (None, False), ("invalid", False), (0, False)],
+)
+@pytest.mark.parametrize(
     ("configured", "limit", "expected"),
     [(True, 5, True), (False, 5, False), (True, 0, False)],
 )
 async def test_root_menu_materializes_peak_pool_preview_images(
-    *, configured: bool, limit: int, expected: bool
+    *,
+    configured: bool,
+    limit: int,
+    expected: bool,
+    resource_id: int | str | None,
+    valid: bool,
 ) -> None:
     captured: dict[str, Any] = {}
 
@@ -340,7 +349,11 @@ async def test_root_menu_materializes_peak_pool_preview_images(
         items=(
             _item("peak_pool", 5000, previous_limit=0, current_limit=2),
             _item(
-                "peak_pool", 5001, resource_id=5000, previous_limit=0, current_limit=2
+                "peak_pool",
+                5001,
+                resource_id=resource_id,
+                previous_limit=0,
+                current_limit=2,
             ),
         ),
     )
@@ -363,12 +376,14 @@ async def test_root_menu_materializes_peak_pool_preview_images(
     if expected:
         assert preview is not None
         assert preview.matrix_rows[0].cells[1][0].image is not None
-        assert preview.matrix_rows[0].cells[1][1].image is not None
+        second = preview.matrix_rows[0].cells[1][1]
+        assert (second.image is not None) is valid
+        assert second.name == "条目 5001"
         assert images.requests == [("pet_head", "5000")]
     else:
         assert preview is None
         assert not images.requests
-    assert cache.saved == b"menu-image"
+    assert cache.saved == (None if expected and not valid else b"menu-image")
 
 
 @pytest.mark.asyncio
