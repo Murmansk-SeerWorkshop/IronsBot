@@ -95,6 +95,49 @@ class SqliteDynamicDeliveryLedger(ConversationQueueStore):
                 if name not in columns:
                     db.execute(f"ALTER TABLE stages ADD COLUMN {name} {definition}")
             initialize_queue(db, self._now())
+            # The ledger can open before the revision store. Invalidate in the
+            # outbox transaction, even for edits filtered before registration.
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS dynamic_revision_events (
+                    key TEXT PRIMARY KEY, source_id TEXT NOT NULL,
+                    pub_ts REAL NOT NULL, item TEXT NOT NULL,
+                    registered INTEGER NOT NULL DEFAULT 0);
+                CREATE INDEX IF NOT EXISTS revision_previous_key
+                ON dynamic_revision_events(
+                    json_extract(item,'$._ironsbot_edit.previous_key'));
+                CREATE TRIGGER IF NOT EXISTS supersede_delivery_images
+                AFTER INSERT ON dynamic_revision_events
+                BEGIN
+                    UPDATE stages SET state='skipped',result=NULL,next_retry=0
+                    WHERE dynamic_id=json_extract(
+                        NEW.item,'$._ironsbot_edit.previous_key')
+                    AND (stage='image' OR stage LIKE 'image:%')
+                    AND state IN ('pending','waiting','retry');
+                END;
+                UPDATE stages SET state='skipped',result=NULL,next_retry=0
+                    WHERE dynamic_id IN (
+                        SELECT json_extract(item,'$._ironsbot_edit.previous_key')
+                        FROM dynamic_revision_events)
+                    AND (stage='image' OR stage LIKE 'image:%')
+                    AND state IN ('pending','waiting','retry');
+            """)
+            # Late registration and a retry returned by an in-flight upload
+            # must not resurrect a superseded stage.
+            for event in ("INSERT", "UPDATE"):
+                db.execute(f"""
+                    CREATE TRIGGER IF NOT EXISTS reject_old_image_{event}
+                    AFTER {event} ON stages
+                    WHEN NEW.state IN ('pending','waiting','retry')
+                    AND (NEW.stage='image' OR NEW.stage LIKE 'image:%')
+                    AND EXISTS (
+                        SELECT 1 FROM dynamic_revision_events
+                        WHERE json_extract(item,'$._ironsbot_edit.previous_key')
+                            = NEW.dynamic_id)
+                    BEGIN
+                        UPDATE stages SET state='skipped',result=NULL,next_retry=0
+                        WHERE rowid=NEW.rowid;
+                    END
+                """)
 
     def _now(self) -> float:
         return time.time()
