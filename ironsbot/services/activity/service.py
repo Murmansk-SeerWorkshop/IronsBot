@@ -26,6 +26,7 @@ from .planning import (
     activity_sort_end_time,
     build_scheduled_reminders,
 )
+from .repository import ActivityDataUnavailableError
 from .scheduler import register_scan_jobs, replace_reminder_jobs
 
 if TYPE_CHECKING:
@@ -243,12 +244,10 @@ class ActivityService:
                     soon_ending_threshold=self.soon_ending_threshold,
                 )
             )
+        except ActivityDataUnavailableError:
+            return
         except Exception:  # noqa: BLE001
             _LOGGER.warning("activity reminder scan failed", exc_info=True)
-            return
-
-        if not reminders:
-            _LOGGER.info("activity reminder scan found no pending reminders")
             return
 
         scheduled_count = replace_reminder_jobs(

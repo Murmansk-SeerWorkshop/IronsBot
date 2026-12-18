@@ -17,16 +17,17 @@ ACTIVITY_REQUIRED_COLUMNS = frozenset(
 _LOGGER = logging.getLogger(__name__)
 
 
-def _warn_activity_data_unavailable(
-    logged_warnings: set[str],
-    key: str,
-    reason: str,
-) -> None:
-    if key in logged_warnings:
-        return
+class ActivityDataUnavailableError(RuntimeError):
+    """The activity catalog could not be read."""
 
-    _LOGGER.warning("activity reminder skipped: %s", reason)
-    logged_warnings.add(key)
+
+def _unavailable(
+    logged_warnings: set[str], key: str, reason: str
+) -> ActivityDataUnavailableError:
+    if key not in logged_warnings:
+        _LOGGER.warning("activity data unavailable: %s", reason)
+        logged_warnings.add(key)
+    return ActivityDataUnavailableError(reason)
 
 
 def _activity_table_columns(session: Any) -> set[str]:
@@ -41,17 +42,16 @@ def _load_activity_rows(
     only_shown: bool,
 ) -> list[Mapping[str, Any]]:
     if session is None:
-        _warn_activity_data_unavailable(
+        raise _unavailable(
             logged_warnings,
             "missing_session",
             "SeerAPI database not ready",
         )
-        return []
 
     try:
         columns = _activity_table_columns(session)
         if not columns:
-            _warn_activity_data_unavailable(
+            raise _unavailable(
                 logged_warnings,
                 "missing_table",
                 (
@@ -60,11 +60,10 @@ def _load_activity_rows(
                     "activity.enabled=false"
                 ),
             )
-            return []
 
         missing_columns = ACTIVITY_REQUIRED_COLUMNS - columns
         if missing_columns:
-            _warn_activity_data_unavailable(
+            raise _unavailable(
                 logged_warnings,
                 "invalid_schema",
                 (
@@ -72,7 +71,6 @@ def _load_activity_rows(
                     f"{', '.join(sorted(missing_columns))}"
                 ),
             )
-            return []
 
         if "start_time" in columns and only_shown:
             query = text(
@@ -116,12 +114,11 @@ def _load_activity_rows(
         rows = session.execute(query).mappings().all()
     except OperationalError as e:
         _LOGGER.debug("activity reminder query failed", exc_info=True)
-        _warn_activity_data_unavailable(
+        raise _unavailable(
             logged_warnings,
             "query_failed",
             f"activity table query failed: {e.__class__.__name__}",
-        )
-        return []
+        ) from e
 
     logged_warnings.difference_update(
         {"missing_session", "missing_table", "invalid_schema", "query_failed"}
