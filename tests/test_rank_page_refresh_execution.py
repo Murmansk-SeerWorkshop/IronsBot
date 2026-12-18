@@ -12,6 +12,7 @@ import pytest
 from ironsbot.config.models.seer import RankPageRefreshConfig
 from ironsbot.services.operations.headless_activity import HeadlessOperationTracker
 from ironsbot.services.seer.rank_list_models import GlobalRankSpec
+from ironsbot.services.seer.rank_models import RankPageWrite, RankRangeResult
 from ironsbot.services.seer.rank_page_refresh import RankPageRefreshService
 from ironsbot.services.seer.rank_page_refresh_models import RankPageRefreshTarget
 
@@ -57,19 +58,25 @@ class _Rank:
         self._gates = gates or {}
         self._failures = failures or set()
 
-    async def fetch_range(
+    async def fetch_range_result(
         self,
         game: HeadlessGame,
         *,
         start: int,
+        count: int,
         **_kwargs: object,
-    ) -> None:
+    ) -> RankRangeResult:
         self.events.append((game.user_id, start))
         self.started.setdefault(start, asyncio.Event()).set()
         if gate := self._gates.get(start):
             await gate.wait()
         if start in self._failures:
             raise TimeoutError
+        return RankRangeResult(
+            items=[object()] * count,
+            fetched_at=1.0,
+            page_writes={(start, start + count - 1): RankPageWrite.SAVED},
+        )
 
 
 def _games(count: int) -> Callable[[], HeadlessGame]:

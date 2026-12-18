@@ -44,19 +44,23 @@ def build_rank_batch_result_message(
     command: RankCacheBatchCommand,
     *,
     item_count: int,
-    requested_count: int,
-    request_count: int | None = None,
+    request_count: int,
+    write_failure: str | None = None,
 ) -> str:
-    execution_count = request_count if request_count is not None else requested_count
+    requested_count = command.end_rank - command.start_rank + 1
     lines = [
         "✅【榜单区间缓存完成】"
-        if item_count == requested_count
+        if item_count == requested_count and write_failure is None
         else "⚠️【榜单区间缓存未全部完成】",
         f"榜单：{spec.title}",
         range_completion(
-            command.start_rank, requested_count, execution_count, item_count
+            command.start_rank, requested_count, request_count, item_count
         ),
-        f"写入榜单页缓存：{item_count} 条",
+        (
+            f"榜单页缓存：{write_failure}，未确认全部写入。"
+            if write_failure is not None
+            else f"写入榜单页缓存：{item_count} 条"
+        ),
         "样本缓存：未写入",
     ]
     return "\n".join(lines)

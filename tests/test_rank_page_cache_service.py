@@ -11,6 +11,7 @@ import pytest
 from ironsbot.integrations.storage import rank_page_cache as storage
 from ironsbot.integrations.storage.rank_page_cache import SqliteRankPageCache
 from ironsbot.integrations.storage.sqlite import SqliteDatabase
+from ironsbot.services.seer.rank_models import RankPageWrite
 
 MOVED_RANK_INDEX = 100
 MOVED_SCORE = 1001
@@ -38,6 +39,53 @@ def build_cache(path: Path) -> SqliteRankPageCache:
         ttl_seconds=3600,
         allow_stale=True,
     )
+
+
+def test_rank_page_write_only_acknowledges_committed_observation(
+    tmp_path: Path,
+) -> None:
+    cache = build_cache(tmp_path / "rank.sqlite")
+    item = RankItem(100, "玩家", 999)
+
+    def save(observed: float) -> RankPageWrite:
+        return cache.save(
+            key=1,
+            sub_key=2,
+            start=0,
+            end=0,
+            items=[item],
+            fetched_at=observed,
+        )
+
+    assert save(FETCHED_AT) is RankPageWrite.SAVED
+    assert save(FETCHED_AT - 1) is RankPageWrite.SUPERSEDED
+    assert save(float("inf")) is RankPageWrite.INVALID
+    assert cache.summary(key=1, sub_key=2)[0].fetched_at == FETCHED_AT
+
+
+def test_rank_page_commit_failure_is_not_acknowledged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = build_cache(tmp_path / "rank.sqlite")
+    original = SqliteDatabase.connect
+
+    @contextmanager
+    def fail_commit(database: SqliteDatabase) -> Iterator[sqlite3.Connection]:
+        with original(database) as connection:
+            yield connection
+            raise sqlite3.OperationalError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SqliteDatabase, "connect", fail_commit)
+        result = cache.save(
+            key=1,
+            sub_key=2,
+            start=0,
+            end=0,
+            items=[RankItem(100, "玩家", 999)],
+        )
+    assert result is RankPageWrite.FAILED
+    assert cache.summary(key=1, sub_key=2) == []
 
 
 @pytest.mark.parametrize("old_ids,new_ids", [([100], [200]), ([], [200]), ([100], [])])

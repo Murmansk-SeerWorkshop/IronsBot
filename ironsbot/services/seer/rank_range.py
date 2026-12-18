@@ -3,7 +3,11 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from ironsbot.core.time import ObservationTime
-from ironsbot.services.seer.rank_models import RankPageResult, RankRangeResult
+from ironsbot.services.seer.rank_models import (
+    RankPageResult,
+    RankPageWrite,
+    RankRangeResult,
+)
 from ironsbot.services.seer.rank_pagination import RankPageSequence
 from ironsbot.services.seer.rank_ranges import MAX_RANK_INDEX, validate_rank_offsets
 
@@ -33,16 +37,20 @@ async def fetch_rank_range_result(  # noqa: PLR0913
     observation = ObservationTime()
     from_cache = True
     sequence = RankPageSequence(ascending=ascending)
+    page_writes: dict[tuple[int, int], RankPageWrite] = {}
 
     for page_start in range(first_page_start, last_page_start + 1, page_size):
+        page_end = min(page_start + page_size - 1, MAX_RANK_INDEX)
         page_result = await fetch_rank_page_result(
             game,
             key=key,
             sub_key=sub_key,
             start=page_start,
-            end=min(page_start + page_size - 1, MAX_RANK_INDEX),
+            end=page_end,
             use_cache=use_cache,
         )
+        if not page_result.from_cache:
+            page_writes[page_start, page_end] = page_result.write
         sequence.include((int(item.id), int(item.score)) for item in page_result.items)
         observation.include(page_result.fetched_at)
         from_cache = from_cache and page_result.from_cache
@@ -60,6 +68,7 @@ async def fetch_rank_range_result(  # noqa: PLR0913
         items=items,
         fetched_at=observation.fetched_at,
         from_cache=from_cache,
+        page_writes=page_writes,
     )
 
 

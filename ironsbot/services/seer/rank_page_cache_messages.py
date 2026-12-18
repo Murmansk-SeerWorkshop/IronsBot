@@ -344,7 +344,11 @@ def build_rank_page_refresh_result_message(result: Any) -> str:
         return "✅【榜单页缓存刷新】当前没有缺失、部分缺失或过期页面。"
 
     lines = [
-        "✅【榜单页缓存刷新完成】",
+        (
+            "⚠️【榜单页缓存刷新未全部完成】"
+            if result.failed
+            else "✅【榜单页缓存刷新完成】"
+        ),
         f"本轮目标页面：{result.total} 页",
         f"成功刷新：{result.success} 页",
         f"失败：{result.failed} 页",
