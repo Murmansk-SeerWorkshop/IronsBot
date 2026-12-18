@@ -125,12 +125,22 @@ def test_preview_window_filters_by_beijing_publication_time(tmp_path: Path) -> N
                     "start": "17:00",
                     "end": "18:00",
                     "patterns": ["新版本"],
-                }
+                },
+                {
+                    "weekdays": ["mon"],
+                    "start": "23:00",
+                    "end": "01:00",
+                    "patterns": ["新版本"],
+                },
             ],
         }
     )
     config.default_muted_categories.append("version_preview")
     for utc, muted in (
+        ("2026-01-05T00:30+08:00", False),
+        ("2026-01-05T23:00+08:00", True),
+        ("2026-01-06T00:30+08:00", True),
+        ("2026-01-06T01:00+08:00", False),
         ("2026-01-05T09:00+00:00", True),
         ("2026-01-05T10:00+00:00", False),
         ("2026-01-06T09:30+00:00", False),
