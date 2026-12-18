@@ -316,6 +316,7 @@ class IncomingMessageRef:
     official_union_identity: OfficialUnionIdentity | None = None
     reply_reference_ids: tuple[str, ...] = ()
     quoted_content: str | None = None
+    reply_to_is_receipt: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(
