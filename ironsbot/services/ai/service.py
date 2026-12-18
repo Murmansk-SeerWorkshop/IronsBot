@@ -279,15 +279,17 @@ class AiService:
         )
         try:
             result = await self._completion.complete(messages)
-        except AiRequestTimeoutError:
+        except AiRequestTimeoutError as exc:
             logger.warning("AI chat API timed out")
+            attempts = "；".join(exc.attempts)
             await self._notify_admin_once(
                 "timeout",
                 _append_notice_source(
                     "AI聊天接口响应超时。\n"
                     f"已配置提供商：{_configured_provider_summary(self._config)}\n"
                     f"超时时间：{self._config.timeout} 秒\n"
-                    "请检查网络或适当调大 ai.timeout。",
+                    + (f"尝试记录：{attempts}\n" if attempts else "")
+                    + "请检查网络或适当调大 ai.timeout。",
                     source_context,
                 ),
             )

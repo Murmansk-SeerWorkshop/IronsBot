@@ -6,6 +6,7 @@ from pytest import MonkeyPatch
 from ironsbot.config.models.ai import AiConfig
 from ironsbot.config.models.features import FeatureConfig
 from ironsbot.core.platform import ActorRef, ConversationRef, Platform
+from ironsbot.services.ai.client import AiRequestTimeoutError
 from ironsbot.services.ai.history import HistoryMessage
 from ironsbot.services.ai.memory import AiMemoryTurn
 from ironsbot.services.ai.responses import AiResponseResult
@@ -126,6 +127,34 @@ async def _failed_completion(
         status_code=500,
         error_kind="http",
     )
+
+
+@pytest.mark.asyncio
+async def test_timeout_attempts_only_reach_admin_notice(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    sent: list[str] = []
+
+    async def send(
+        _service: AdminNoticeService, message: str, **_kwargs: object
+    ) -> None:
+        sent.append(message)
+
+    async def timeout(
+        _config: AiConfig, _messages: list[HistoryMessage]
+    ) -> AiResponseResult:
+        raise AiRequestTimeoutError(attempts=("test/one: ReadTimeout",))
+
+    monkeypatch.setattr(AdminNoticeService, "send", send)
+    service = _ai_service(request_completion=timeout)
+    assert (
+        await service.chat_reply(
+            actor=ACTOR, conversation=CONVERSATION, prompt="secret-prompt"
+        )
+        is None
+    )
+    assert "test/one: ReadTimeout" in sent[0]
+    assert "secret-prompt" not in sent[0]
 
 
 @pytest.mark.asyncio
