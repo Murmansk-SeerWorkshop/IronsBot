@@ -90,19 +90,32 @@ def build_intent_prompt(action: AiIntentAction, text: str) -> str:
     return format_action_template(action, action.classifier_prompt, text)
 
 
-def reply_is_yes(reply: str) -> bool:
+def classify_reply(reply: str) -> bool | None:
     normalized = reply.strip().lower()
+    if not normalized:
+        return None
     first_line = re.sub(
         r"^[\s.\u3002:\uff1a,\uff0c\"'`]+|"
         r"[\s.\u3002:\uff1a,\uff0c\"'`]+$",
         "",
         normalized.splitlines()[0],
     )
-    return first_line in {
+    if first_line in {
         "yes",
         "y",
         "true",
         "\u662f",
         "\u5bf9",
         "\u7b26\u5408",
-    }
+    }:
+        return True
+    if normalized.strip(" .。:：,，\"'`") in {
+        "no",
+        "n",
+        "false",
+        "否",
+        "不是",
+        "不符合",
+    }:
+        return False
+    return None
