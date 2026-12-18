@@ -1,21 +1,37 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
+from unittest.mock import AsyncMock
 
 import pytest
 
-from ironsbot.config.models.seer import ExternalReferencesConfig, SeerConfig
+from ironsbot.config.models.seer import (
+    ExternalReferencesConfig,
+    PlayerRequestProtectionConfig,
+    RankQueryConfig,
+    SeerConfig,
+)
 from ironsbot.core.platform import ActorRef, Platform
 from ironsbot.core.time import TZ_CN, now
 from ironsbot.integrations.storage.player_bindings import SqlitePlayerBindingStore
 from ironsbot.integrations.storage.player_query_limits import (
     SqlitePlayerQueryLimitStore,
 )
+from ironsbot.integrations.storage.rank_page_cache import SqliteRankPageCache
+from ironsbot.services.identity_link_store import (
+    CrossPlatformIdentityLink,
+    OfficialIdentity,
+)
+from ironsbot.services.identity_principals import IdentityPrincipalService
 from ironsbot.services.seer.external_references import SeerInfoReferences
 from ironsbot.services.seer.player_query_limits import PlayerQueryQuotaService
+from ironsbot.services.seer.player_request_protection import (
+    PlayerRequestProtectionService,
+)
 from ironsbot.services.seer.player_service import (
     PendingPlayerQuery,
     PlayerQueryResult,
@@ -24,7 +40,15 @@ from ironsbot.services.seer.player_service import (
 from ironsbot.services.seer.player_service_models import PlayerBaseSnapshot
 from ironsbot.services.seer.player_shortcut_contracts import PlayerShortcutCommand
 from ironsbot.services.seer.query_result import QueryReply
-from ironsbot.services.seer.rank_models import RankLookupCost, RankLookupResult
+from ironsbot.services.seer.rank import RankService
+from ironsbot.services.seer.rank_exclusions import RankExclusionPolicy
+from ironsbot.services.seer.rank_list_models import RankListCommand, RankScoreCommand
+from ironsbot.services.seer.rank_models import (
+    RankEntry,
+    RankLookupCost,
+    RankLookupResult,
+)
+from ironsbot.services.seer.rank_queries import RankQueryPolicy, RankQueryService
 from tests.helpers.outbound_text import render_outbound_text
 
 if TYPE_CHECKING:
@@ -242,6 +266,225 @@ def test_superuser_bypasses_persistent_budget(tmp_path: Path) -> None:
         player_id=DEFAULT_PLAYER_ID,
         action_key="player",
     ).allowed
+
+
+@pytest.mark.parametrize(
+    "actor", [ACTOR, ActorRef(Platform.QQ_OFFICIAL, "openid", account_id="example")]
+)
+@pytest.mark.parametrize("scenario", ["complete", "short", "expired", "stale_allowed"])
+@pytest.mark.asyncio
+async def test_rank_shared_slot_and_cache_only_after_exhaustion(
+    tmp_path: Path, actor: ActorRef, scenario: str
+) -> None:
+    short_page = scenario == "short"
+    ttl = 0 if scenario in ("expired", "stale_allowed") else 300
+    entered, release, stopped = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def fetch(_game: Any, *, start: int, end: int, **_: Any) -> list[RankEntry]:
+        entered.set()
+        try:
+            await release.wait()
+        finally:
+            stopped.set()
+        return [
+            RankEntry(700000 + i, "玩家", 100 - i)
+            for i in range(start, min(end + 1, 5) if short_page else end + 1)
+        ]
+
+    transport = AsyncMock(side_effect=fetch)
+    rank = RankService(
+        RankQueryConfig(
+            page_size=10,
+            limit=10,
+            online_limit=10,
+            lookup_limits={},
+            allow_stale_cache=scenario == "stale_allowed",
+        ),
+        SqliteRankPageCache(
+            tmp_path / "rank.sqlite", enabled=True, ttl_seconds=ttl, allow_stale=False
+        ),
+        lambda: None,
+        transport,
+        exclusions=RankExclusionPolicy(frozenset(), {}),
+    )
+    quota = _quota(tmp_path, SqlitePlayerBindingStore(tmp_path / "bindings.sqlite"))
+    game = SimpleNamespace(
+        operations=SimpleNamespace(track=lambda *_a, **_kw: nullcontext())
+    )
+    headless = SimpleNamespace(get_game=lambda: game, healthy_worker_count=1)
+    service = RankQueryService(
+        rank,
+        cast("Any", None),
+        cast("Any", SimpleNamespace(limit_for_conversation=lambda _: 10)),
+        cast("Any", headless),
+        RankQueryPolicy(
+            player_error=lambda _id, error: str(error), player_timeout_seconds=1
+        ),
+        quotas=quota,
+        requests=PlayerRequestProtectionService(
+            PlayerRequestProtectionConfig(enabled=True),
+            _Features(),
+            cast("Any", headless),
+            asyncio.create_task,
+        ),
+    )
+    command = RankListCommand("global", "成就点数", 1, 3)
+    score = RankScoreCommand("成就点数", 99)
+    pending = asyncio.create_task(service.prepare_list(command, actor=actor))
+    await asyncio.wait_for(entered.wait(), timeout=3)
+    blocked = await service.prepare_score(score, actor=actor, conversation=None)
+    assert "暂无完整缓存" in blocked.message
+    transport.assert_awaited_once()
+    pending.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+    assert stopped.is_set()
+    release.set()
+    transport.side_effect = TimeoutError()
+    failed = await service.prepare_list(command, actor=actor)
+    assert not failed.request_succeeded
+    transport.side_effect = fetch
+    live = await service.prepare_score(score, actor=actor, conversation=None)
+    assert live.request_succeeded and "玩家" in live.message
+    transport.reset_mock()
+    cached = await service.prepare_list(command, actor=actor)
+    cached_score = await service.prepare_score(score, actor=actor, conversation=None)
+    for reply in (cached, cached_score):
+        if short_page or scenario == "expired":
+            assert "暂无完整缓存" in reply.message
+        else:
+            assert "历史缓存" in reply.message and "玩家" in reply.message
+            assert "截至" in reply.message
+        assert not reply.request_succeeded
+    missing = await service.prepare_list(
+        RankListCommand("global", "成就点数", 21, 1), actor=actor
+    )
+    assert "暂无完整缓存" in missing.message
+    transport.assert_not_awaited()
+    assert quota.check(actor=actor, player_id=700001, action_key="player").allowed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_owner", [True, False])
+async def test_cancelled_rank_waiter_holds_slot_until_shared_work_ends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, cancel_owner: bool
+) -> None:
+    from ironsbot.services.seer.rank_list_models import RankPlayerCommand
+    from tests.test_seer_rank_command_services import (
+        FakeDisplay,
+        FakeLocalRank,
+        _query_service,
+    )
+
+    quota = _quota(tmp_path, SqlitePlayerBindingStore(tmp_path / "bindings.sqlite"))
+    service = _query_service(FakeLocalRank(), FakeDisplay())
+    protection = PlayerRequestProtectionService(
+        PlayerRequestProtectionConfig(enabled=True),
+        _Features(),
+        cast("Any", SimpleNamespace(healthy_worker_count=1)),
+        asyncio.create_task,
+    )
+    monkeypatch.setattr(service, "_quotas", quota)
+    monkeypatch.setattr(service, "_requests", protection)
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def fetch(*_args: Any, **_kwargs: Any) -> None:
+        started.set()
+        await release.wait()
+        raise TimeoutError
+
+    transport = AsyncMock(side_effect=fetch)
+    monkeypatch.setattr(service, "_fetch_player_message", transport)
+    command = RankPlayerCommand("成就点数", 123456)
+    other = ActorRef(Platform.QQ_OFFICIAL, "other", account_id="app")
+    owner, joiner = (ACTOR, other) if cancel_owner else (other, ACTOR)
+    first = asyncio.create_task(service.prepare_player(command, actor=owner))
+    await asyncio.wait_for(started.wait(), timeout=3)
+    second = asyncio.create_task(service.prepare_player(command, actor=joiner))
+    await asyncio.sleep(0)
+    cancelled, waiting = (first, second) if cancel_owner else (second, first)
+    cancelled.cancel()
+    await asyncio.sleep(0)
+    try:
+        assert not quota.check(
+            actor=ACTOR, player_id=123456, action_key="player"
+        ).allowed
+    finally:
+        release.set()
+        await asyncio.gather(first, second, return_exceptions=True)
+    assert cancelled.cancelled()
+    assert "超时" in waiting.result().message
+    transport.assert_awaited_once()
+    assert quota.check(actor=ACTOR, player_id=123456, action_key="player").allowed
+
+
+def test_rank_reservations_follow_verified_principal(tmp_path: Path) -> None:
+    identities = IdentityPrincipalService()
+    official = ActorRef(Platform.QQ_OFFICIAL, "openid", account_id="app")
+    other = ActorRef(Platform.QQ_OFFICIAL, "openid", account_id="other")
+    identities.register_identity_link(
+        CrossPlatformIdentityLink(
+            ACTOR.id, OfficialIdentity("app", "user", "openid"), 1.0
+        )
+    )
+    state = tmp_path / "state.sqlite"
+    quota = PlayerQueryQuotaService(
+        cast("Any", _config()),
+        SqlitePlayerBindingStore(state, principal_for=identities.actor_principal),
+        _Features(),
+        SqlitePlayerQueryLimitStore(state, principal_for=identities.actor_principal),
+        now=lambda: NOW,
+    )
+    active = quota.reserve_rank(official)
+    assert active and active.allowed
+    blocked = quota.reserve_rank(ACTOR)
+    assert blocked and not blocked.allowed
+    quota.finish_rank(active, charge=True)
+    blocked = quota.reserve_rank(ACTOR)
+    assert blocked and not blocked.allowed
+    independent = quota.reserve_rank(other)
+    assert independent and independent.allowed
+    quota.finish_rank(independent, charge=False)
+
+
+def test_rank_reservation_binding_change_and_midnight(tmp_path: Path) -> None:
+    bindings = SqlitePlayerBindingStore(tmp_path / "bindings.sqlite")
+    current = NOW.replace(hour=23, minute=59)
+    store = SqlitePlayerQueryLimitStore(tmp_path / "limits.sqlite")
+    quota = PlayerQueryQuotaService(
+        cast("Any", _config()), bindings, _Features(), store, now=lambda: current
+    )
+    first = quota.reserve_rank(ACTOR)
+    assert first and first.allowed
+    quota.finish_rank(first, charge=True)
+    bindings.bind(
+        actor=ACTOR,
+        player_id=DEFAULT_PLAYER_ID,
+        player_nick="tester",
+        changed_at=current,
+    )
+    second = quota.reserve_rank(ACTOR)
+    assert second and second.allowed
+    blocked = quota.reserve_rank(ACTOR)
+    assert blocked and not blocked.allowed
+    yesterday = current.date()
+    current += timedelta(minutes=1)
+    quota.finish_rank(second, charge=True)
+    for _ in range(_LIVE_QUERY_LIMIT):
+        slot = quota.reserve_rank(ACTOR)
+        assert slot and slot.allowed
+        quota.finish_rank(slot, charge=True)
+    assert (
+        store.status(
+            local_date=yesterday,
+            actor=ACTOR,
+            scope="rank",
+            player_id=0,
+            action_key="range_score",
+            limit=2,
+        ).used_count
+        == 0
+    )
 
 
 def test_next_beijing_day_has_a_new_budget(tmp_path: Path) -> None:
