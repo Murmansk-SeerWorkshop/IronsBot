@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 from dataclasses import dataclass
+from time import monotonic
 from typing import TYPE_CHECKING
 
 from ironsbot.services.seer.render_cache import RenderCacheEntry
@@ -16,6 +18,21 @@ if TYPE_CHECKING:
     from ironsbot.services.seer.render_cache import RenderCache
 
 UNKNOWN_RENDER_CACHE_VERSION = "unknown"
+
+logger = logging.getLogger(__name__)
+
+
+def _put_render_image(cache: VerifiedFileCache, key: str, data: bytes) -> None:
+    """A disposable cache write must not invalidate a completed image."""
+    started = monotonic()
+    try:
+        cache.put(key, data)
+    except OSError as error:
+        logger.warning(
+            "Render cache write failed: error_type=%s elapsed_ms=%.1f",
+            type(error).__name__,
+            (monotonic() - started) * 1000,
+        )
 
 
 class FileRenderCache:
@@ -56,7 +73,7 @@ class FileRenderCache:
 
         def put(data: bytes) -> None:
             if key is not None and self._key(category, content_key) == key:
-                self._cache.put(key, data)
+                _put_render_image(self._cache, key, data)
 
         return RenderCacheEntry(get, put)
 
@@ -104,6 +121,6 @@ class _SnapshotRenderCache:
 
         def put(data: bytes) -> None:
             if allowed:
-                self.cache.put(key, data)
+                _put_render_image(self.cache, key, data)
 
         return RenderCacheEntry(get, put)
