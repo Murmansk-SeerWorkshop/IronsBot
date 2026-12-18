@@ -288,7 +288,12 @@ class SeerAssetStore:
         self._negative.pop(cache_key, None)
         self._memory.put(cache_key, asset)
         asset_stage("缓存写入")
-        await asyncio.to_thread(self._disk.put, cache_key, asset)
+        try:
+            await asyncio.to_thread(self._disk.put, cache_key, asset)
+        except BlockingIOError:
+            logger.warning(
+                "Asset cache writer busy; keeping downloaded image in memory"
+            )
         return asset
 
     def _is_negative(self, cache_key: str) -> bool:
