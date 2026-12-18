@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -148,6 +149,38 @@ def format_platform_state_migration_result(
     return "\n".join(lines)
 
 
+def _reject_principal_collisions(path: Path) -> None:
+    if not path.is_file():
+        return
+    conflicts: list[str] = []
+    with closing(_read(path)) as db, closing(open_memory_sqlite_connection()) as schema:
+        create_qq_state_schema(schema)
+        for table in sorted(QQ_IDENTITY_TABLES):
+            target = schema.execute(f"PRAGMA table_info({table})").fetchall()
+            primary = [row[1] for row in target if row[5]]
+            if "principal_kind" not in primary:
+                continue
+            dimensions = [
+                key for key in primary if key not in {"principal_kind", "principal_id"}
+            ]
+            columns = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+            actor = not any(row[1] == "conversation_platform" for row in target)
+            owner = "actor" if actor else "conversation"
+            if "principal_kind" in columns or f"{owner}_account_id" not in columns:
+                continue
+            keys = ", ".join((f"{owner}_id", *dimensions))
+            group_filter = "" if actor else " AND conversation_kind = 'group'"
+            rows = db.execute(
+                f"SELECT group_concat(rowid) FROM {table} "
+                f"WHERE {owner}_platform = 'onebot'{group_filter} "
+                f"GROUP BY {keys} HAVING count(*) > 1 ORDER BY min(rowid)"
+            )
+            conflicts.extend(f"{table}: rowid={row[0]}" for row in rows)
+    if conflicts:
+        message = "OneBot 归属冲突，未写入；请核对以下源记录：\n" + "\n".join(conflicts)
+        raise PlatformStateMigrationError(message)
+
+
 def migrate_platform_state_identities(  # noqa: PLR0913
     *,
     data_root: Path,
@@ -168,6 +201,7 @@ def migrate_platform_state_identities(  # noqa: PLR0913
         ai_memory_path=ai_memory_path,
     )
     try:
+        _reject_principal_collisions(paths.qq_state)
         migrated = tuple(_is_migrated(path) for path in paths.targets)
         if all(migrated):
             return PlatformStateMigrationResult(
