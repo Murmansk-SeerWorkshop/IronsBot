@@ -147,7 +147,7 @@ class SqliteBiliDynamicHistoryStore:
                 return name, float(record.pub_ts)
         return None
 
-    def save_public_account_name(self, uid: int, name: str, observed_at: float) -> None:
+    def save_public_account_name(self, uid: int, name: str, observed_at: float) -> bool:
         try:
             with self._database.connect() as conn:
                 conn.execute(
@@ -157,10 +157,12 @@ class SqliteBiliDynamicHistoryStore:
                     "WHERE excluded.observed_at > public_account_names.observed_at",
                     (uid, name, observed_at),
                 )
-        except sqlite3.Error as error:
+        except (sqlite3.Error, OSError) as error:
             _LOGGER.warning(
                 "Bilibili public name write failed: %s", type(error).__name__
             )
+            return False
+        return True
 
     def get_checkpoints(self) -> dict[int, int]:
         try:
