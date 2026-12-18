@@ -1,10 +1,13 @@
-name: Linux render and media checks
+name: Linux render, media and deployment checks
 
 on:
     pull_request:
         branches: [main]
         paths:
             - ".github/workflows/linux-render-checks.yml"
+            - ".github/workflows/docker-release.yml"
+            - "docker-compose.yml"
+            - "tests/test_docker_release_workflow.py"
             - "ironsbot/app/*composition.py"
             - "ironsbot/app/lifecycle.py"
             - "ironsbot/services/seer/render*.py"
@@ -34,6 +37,10 @@ jobs:
                   python-version: "3.11"
             - run: python -m pip install uv==0.11.26
             - run: uv sync --frozen --no-install-project --extra qq-official
+            - name: Verify Compose isolation and release scripts without publishing
+              run: |
+                  docker compose version
+                  uv run --no-sync pytest -q --tb=short -rs tests/test_docker_release_workflow.py
             - name: Verify native callbacks, PNG parity and symlink safety
               env:
                   IRONSBOT_NATIVE_RENDER_TESTS: "1"
