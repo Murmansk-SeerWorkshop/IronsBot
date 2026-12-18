@@ -224,14 +224,15 @@ class BilibiliService:
                 prior is not None and complete_revision(prior)
             ) or self.details.snapshot(token, key):
                 return {"id_str": key}
-            if result.body_only and purpose is DetailPurpose.FEED:
+            if result.body_only and purpose in (
+                DetailPurpose.FEED,
+                DetailPurpose.MANUAL_REFRESH,
+            ):
                 enriched = fill_empty_draw_body(item, result.body_only[1])
                 if enriched is not item:
                     return enriched
             if result.display_item is not None:
-                if purpose is DetailPurpose.FEED:
-                    return preserve_feed_images(item, result.display_item)
-                return result.display_item
+                return preserve_feed_images(item, result.display_item)
             return dict(item)
         hydrated = {**result.item, FEED_SIGNATURE: visible_signature(item)}
         self.details.remember(

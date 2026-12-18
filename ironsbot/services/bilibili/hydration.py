@@ -118,7 +118,11 @@ def fill_empty_draw_body(item: dict[str, Any], body: str) -> dict[str, Any]:
     if not isinstance(major, dict) or not isinstance(major.get("draw"), dict):
         return item
     augmented = {**dynamic, "desc": {"text": body}}
-    return {**item, "modules": {**modules, "module_dynamic": augmented}}
+    return {
+        **item,
+        "_ironsbot_display_only": True,
+        "modules": {**modules, "module_dynamic": augmented},
+    }
 
 
 async def hydrate_dynamic_item(  # noqa: PLR0911 - validation exits preserve source

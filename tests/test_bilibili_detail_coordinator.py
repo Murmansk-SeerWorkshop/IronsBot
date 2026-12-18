@@ -94,18 +94,30 @@ def _item(
 
 
 @pytest.mark.asyncio
-async def test_feed_retains_images_when_detail_has_only_text(tmp_path: Path) -> None:
+@pytest.mark.parametrize("purpose", [DetailPurpose.FEED, _MANUAL])
+@pytest.mark.parametrize("draw", [True, False])
+async def test_feed_retains_images_when_detail_has_only_text(
+    tmp_path: Path, purpose: DetailPurpose, *, draw: bool
+) -> None:
     service = _service(tmp_path, _Clock())
     source = _item(text="cut", truncated=True)
     image = "https://example.com/1.jpg"
     pictures = [{"url": image, "width": 500}]
     source["modules"]["module_dynamic"]["major"]["opus"]["pics"] = pictures
+    if draw:
+        source["modules"]["module_dynamic"]["major"] = {
+            "draw": {"items": [{"src": image, "width": 500}]}
+        }
     detail = _item(text="complete body")
     del detail["modules"]["module_dynamic"]["major"]["opus"]["pics"]
     service.fetch_detail = AsyncMock(return_value=_detail(detail))
-    result = await service.resolve_dynamic_item(source)
+    result = await service.resolve_dynamic_item(source, purpose=purpose)
     assert dynamic_content(result) == "complete body"
-    assert result["modules"]["module_dynamic"]["major"]["opus"]["pics"] == pictures
+    major = result["modules"]["module_dynamic"]["major"]
+    if draw:
+        assert major["draw"]["items"] == [{"src": image, "width": 500}]
+    else:
+        assert major["opus"]["pics"] == pictures
     assert dynamic_image_urls(result) == [image]
     assert not complete_revision(result)
 
