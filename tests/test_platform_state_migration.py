@@ -11,6 +11,8 @@ import pytest
 
 import ironsbot.platform_state_migration as migration
 from ironsbot.core.platform import ActorRef, ConversationRef, Platform
+from ironsbot.integrations.storage import platform_state_platform_copy as platform_copy
+from ironsbot.integrations.storage import platform_state_schema as schema
 from ironsbot.integrations.storage.identity_links import (
     OfficialIdentity,
     SqliteIdentityLinkStore,
@@ -67,6 +69,32 @@ def test_offline_conflicts_report_all_tables_before_any_writes(
     assert "group_rank_display_limits: rowid=1,2" in str(exc.value)
     assert "123456" not in str(exc.value)
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("platform", ["onebot", "qq_official"])
+def test_migration_preserves_existing_delivery_accounts(
+    tmp_path: Path, platform: str
+) -> None:
+    path = tmp_path / "state/qq_state.sqlite"
+    _execute(
+        path,
+        (
+            "CREATE TABLE push_unsubscriptions(conversation_platform,"
+            "conversation_account_id, conversation_kind, conversation_id,"
+            "subscription_key, feature, created_at)",
+            "INSERT INTO push_unsubscriptions VALUES "
+            f"('{platform}','a','private','1001','daily','news','old'),"
+            f"('{platform}','b','private','1002','weekly','news','old')",
+        ),
+    )
+    migrate_platform_state_identities(
+        data_root=tmp_path, qq_official_account_id="fallback", apply=True
+    )
+    with sqlite3.connect(path) as connection:
+        assert connection.execute(
+            "SELECT conversation_id, conversation_account_id "
+            "FROM push_unsubscriptions ORDER BY conversation_id"
+        ).fetchall() == [("1001", "a"), ("1002", "b")]
 
 
 def test_mention_collision_uses_source_group_not_mentioned_actor(
@@ -650,6 +678,51 @@ def test_accountless_qq_official_state_requires_owning_app_id(
         match="requires its owning AppID",
     ):
         migrate_platform_state_identities(data_root=data_root)
+
+
+def test_existing_principal_rows_are_not_reinterpreted() -> None:
+    with (
+        closing(sqlite3.connect(":memory:")) as source,
+        closing(sqlite3.connect(":memory:")) as target,
+    ):
+        source.row_factory = sqlite3.Row
+        for table, size, copy_rows in (
+            ("player_query_usage", 8, platform_copy.copy_platform_player_query_usage),
+            (
+                "lucky_skin_watch_preferences",
+                5,
+                platform_copy.copy_platform_lucky_skin_preferences,
+            ),
+            ("messages", 11, schema._copy_platform_ai_memory),
+        ):
+            fields = ", ".join(f"field{i}" for i in range(size - 2))
+            for db in (source, target):
+                db.execute(
+                    f"CREATE TABLE {table}(principal_kind, principal_id, {fields})"
+                )
+            row = ("qq", "12345", *range(size - 2))
+            params = ",".join("?" * size)
+            source.execute(f"INSERT INTO {table} VALUES ({params})", row)
+            copy_rows(source, target, qq_official_account_id=None)
+            assert target.execute(f"SELECT * FROM {table}").fetchall() == [row]
+
+
+def test_explicit_actor_account_overrides_migration_default(tmp_path: Path) -> None:
+    _seed_accountless_qq_official_state(tmp_path)
+    path = tmp_path / "state/qq_state.sqlite"
+    _execute(
+        path, ("ALTER TABLE player_bindings ADD actor_account_id DEFAULT 'app-b'",)
+    )
+    migrate_platform_state_identities(
+        data_root=tmp_path, qq_official_account_id="app-a", apply=True
+    )
+    expected = default_actor_principal(
+        ActorRef(Platform.QQ_OFFICIAL, "same-openid", account_id="app-b")
+    )
+    with sqlite3.connect(path) as connection:
+        assert connection.execute(
+            "SELECT principal_kind, principal_id FROM player_bindings"
+        ).fetchone() == (expected.kind, expected.id)
 
 
 def test_runtime_refuses_accountless_platform_identity_schema(tmp_path: Path) -> None:
