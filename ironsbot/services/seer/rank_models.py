@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -124,11 +125,32 @@ class RankScoreMissProof:
     lower_gap: RankScoreGap | None = None
 
 
+class RankPageWrite(StrEnum):
+    SAVED = "saved"
+    DISABLED = "disabled"
+    FAILED = "failed"
+    SUPERSEDED = "superseded"
+    INVALID = "invalid"
+    UNCONFIRMED = "unconfirmed"
+
+    @property
+    def reason(self) -> str:
+        return {
+            RankPageWrite.SAVED: "已写入",
+            RankPageWrite.DISABLED: "榜单页缓存已禁用",
+            RankPageWrite.FAILED: "榜单页缓存写入失败",
+            RankPageWrite.SUPERSEDED: "已有更新观测，本次未写入",
+            RankPageWrite.INVALID: "观测时间无效，本次未写入",
+            RankPageWrite.UNCONFIRMED: "未确认榜单页缓存写入",
+        }[self]
+
+
 @dataclass(slots=True)
 class RankPageResult:
     items: list[Any]
     fetched_at: float
     from_cache: bool = False
+    write: RankPageWrite = RankPageWrite.UNCONFIRMED
 
 
 @dataclass(slots=True)
@@ -140,6 +162,20 @@ class RankRangeResult:
     from_cache: bool = False
     ranks: list[int] | None = None
     incomplete_reason: str | None = None
+    page_writes: dict[tuple[int, int], RankPageWrite] = field(default_factory=dict)
+
+    @property
+    def write_failure(self) -> RankPageWrite | None:
+        if not self.page_writes:
+            return RankPageWrite.UNCONFIRMED
+        return next(
+            (
+                write
+                for write in self.page_writes.values()
+                if write is not RankPageWrite.SAVED
+            ),
+            None,
+        )
 
 
 @dataclass(slots=True)
