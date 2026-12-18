@@ -64,11 +64,13 @@ async def race(  # noqa: C901, PLR0912 - keep lane ownership and cancellation to
     *,
     second: float = 0.3,
     third: float = 0.8,
+    hedge: bool = True,
 ) -> bytes:
     # Each deadline opens another lane. Failures refill open lanes immediately.
     clock = asyncio.get_running_loop().time
     start = clock()
-    deadlines = [start + third, start + second]
+    deadlines = [start + third, start + second] if hedge else []
+    lanes = 1 + len(deadlines)
     pending: set[asyncio.Task[tuple[bytes | ImageSourceError, str]]] = set()
     remaining = iter(routes)
     failures: list[ImageSourceError] = []
@@ -78,7 +80,7 @@ async def race(  # noqa: C901, PLR0912 - keep lane ownership and cancellation to
         while True:
             while deadlines and deadlines[-1] <= clock():
                 deadlines.pop()
-            while not exhausted and len(pending) < 3 - len(deadlines):
+            while not exhausted and len(pending) < lanes - len(deadlines):
                 route = next(remaining, None)
                 if route is None:
                     exhausted = True
