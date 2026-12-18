@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from ironsbot.services.messaging.command_recommendations import load_introductions
 from scripts import generate_poke_command_introductions as generator
 
 if TYPE_CHECKING:
@@ -44,6 +45,31 @@ def test_manifest_generator_marks_sanctuary_command_after_baseline(
         manifest["commands"]["seer.autocard.sanctuary"] == "2026-08-11T17:32:19+08:00"
     )
     assert "help" not in manifest["commands"]
+    assert set(load_introductions(output_path)) == set(manifest["commands"])
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("baseline_commit", None),
+        ("baseline_commit", "0" * 40),
+        ("schema_version", True),
+        ("schema_version", 1.0),
+        ("schema_version", 2),
+    ],
+)
+def test_invalid_manifest_uses_uniform_weights(
+    tmp_path: Path, key: str, value: object, caplog: pytest.LogCaptureFixture
+) -> None:
+    manifest = generator.build_manifest(["seer.autocard.sanctuary"])
+    if value is None:
+        del manifest[key]
+    else:
+        manifest[key] = value
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    assert load_introductions(path) == {}
+    assert "uniform weights" in caplog.text
 
 
 def test_first_use_dates_do_not_reintroduce_baseline_features() -> None:
