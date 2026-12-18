@@ -23,7 +23,11 @@ from ironsbot.services.seer.player_shortcut_contracts import (
 from ironsbot.services.seer.player_shortcut_queries import fetch_player_shortcut_reply
 from ironsbot.services.seer.query_result import QueryReply
 from ironsbot.services.seer.rank import RankService
-from ironsbot.services.seer.rank_models import PlayerRankSummary, RankLookupResult
+from ironsbot.services.seer.rank_models import (
+    PlayerRankSummary,
+    RankLookupResult,
+    RankRevisions,
+)
 from ironsbot.services.seer.sequ_extra import (
     PEAK_PARAMS_BY_MODE,
     UnityPartOneInfo,
@@ -106,11 +110,59 @@ async def test_failed_observation_is_retried_without_losing_success() -> None:
 def rank_service() -> RankService:
     return RankService(
         RankQueryConfig(),
-        cast("Any", SimpleNamespace()),
+        cast("Any", SimpleNamespace(revisions=RankRevisions())),
         lambda: None,
         AsyncMock(),
         spawn=TaskOwner().create,
     )
+
+
+@pytest.mark.asyncio
+async def test_late_rank_read_cannot_replace_new_cycle_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = rank_service()
+    started, finish = asyncio.Event(), asyncio.Event()
+    calls = 0
+
+    async def lookup(*_args: Any, **_kw: Any) -> RankLookupResult:
+        nonlocal calls
+        calls += 1
+        position = calls
+        if position == 1:
+            started.set()
+            await finish.wait()
+        return RankLookupResult(
+            "rank",
+            "score",
+            rank=position,
+            score=12,
+            queried=True,
+            fetched_at=now().timestamp(),
+        )
+
+    monkeypatch.setattr(RankService, "_find_rank_uncached", lookup)
+
+    async def read() -> RankLookupResult:
+        return await service.find_rank(
+            cast("Any", None),
+            user_id=PLAYER,
+            key=1,
+            sub_key=7,
+            title="rank",
+            score_name="score",
+        )
+
+    pending = asyncio.create_task(read())
+    await asyncio.wait_for(started.wait(), timeout=5)
+    service.cache.revisions.committed(1, 7)
+    try:
+        assert (await asyncio.wait_for(read(), timeout=5)).rank == 2
+    finally:
+        finish.set()
+        await pending
+    assert (await read()).rank == 2
+    assert calls == 2
 
 
 @pytest.mark.asyncio
@@ -152,10 +204,10 @@ async def test_rank_success_reuse_score_cycle_and_expiry(
     kwargs["sub_key"] = 8
     await service.find_rank(cast("Any", None), **kwargs)
     assert len(calls) == 3
-    service._confirmed.save((PLAYER, 1, 8), first, now().timestamp() - 601)
+    service._confirmed.save((PLAYER, 1, 8, 0), first, now().timestamp() - 601)
     # An older observation cannot overwrite newer evidence.
-    service._confirmed.discard((PLAYER, 1, 8))
-    service._confirmed.save((PLAYER, 1, 8), first, now().timestamp() - 601)
+    service._confirmed.discard((PLAYER, 1, 8, 0))
+    service._confirmed.save((PLAYER, 1, 8, 0), first, now().timestamp() - 601)
     await service.find_rank(cast("Any", None), **kwargs)
     assert len(calls) == 4
 

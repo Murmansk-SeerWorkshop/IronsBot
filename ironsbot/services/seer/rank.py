@@ -77,6 +77,7 @@ if TYPE_CHECKING:
         PeakSeasonRankSummary,
         PlayerRankSummary,
         RankEntry,
+        RankRevisions,
         RankScoreSearchResult,
         RankSummaryProgress,
     )
@@ -93,6 +94,8 @@ _LAST_CONFIRMED_RANK_MAX_AGE_SECONDS = 24 * 60 * 60
 
 
 class RankPageCache(Protocol):
+    revisions: RankRevisions
+
     def page(
         self,
         *,
@@ -424,9 +427,7 @@ class RankService(RankCacheQueryMixin):
             key=key,
             sub_key=sub_key,
         )
-        score_target = (
-            target_score if target_score is not None and target_score > 0 else None
-        )
+        score_target = target_score if (target_score or 0) > 0 else None
         limit = (
             self._score_search_limit(rank_key, search_limit)
             if score_target is not None
