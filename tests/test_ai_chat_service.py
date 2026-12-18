@@ -6,7 +6,7 @@ from pytest import MonkeyPatch
 from ironsbot.config.models.ai import AiConfig
 from ironsbot.config.models.features import FeatureConfig
 from ironsbot.core.platform import ActorRef, ConversationRef, Platform
-from ironsbot.services.ai.client import AiRequestTimeoutError
+from ironsbot.services.ai.client import AiRequestConnectionError, AiRequestTimeoutError
 from ironsbot.services.ai.history import HistoryMessage
 from ironsbot.services.ai.memory import AiMemoryTurn
 from ironsbot.services.ai.responses import AiResponseResult
@@ -130,8 +130,12 @@ async def _failed_completion(
 
 
 @pytest.mark.asyncio
-async def test_timeout_attempts_only_reach_admin_notice(
+@pytest.mark.parametrize(
+    "error", [AiRequestTimeoutError, AiRequestConnectionError, None]
+)
+async def test_attempts_only_reach_admin_notice(
     monkeypatch: MonkeyPatch,
+    error: type[AiRequestTimeoutError | AiRequestConnectionError] | None,
 ) -> None:
     sent: list[str] = []
 
@@ -140,13 +144,16 @@ async def test_timeout_attempts_only_reach_admin_notice(
     ) -> None:
         sent.append(message)
 
-    async def timeout(
+    async def failed(
         _config: AiConfig, _messages: list[HistoryMessage]
     ) -> AiResponseResult:
-        raise AiRequestTimeoutError(attempts=("test/one: ReadTimeout",))
+        attempts = ("test/one: ReadTimeout", "backup/two: ConnectError")
+        if error is None:
+            return AiResponseResult(200, error_kind="empty_reply", attempts=attempts)
+        raise error(attempts=attempts)
 
     monkeypatch.setattr(AdminNoticeService, "send", send)
-    service = _ai_service(request_completion=timeout)
+    service = _ai_service(request_completion=failed)
     assert (
         await service.chat_reply(
             actor=ACTOR, conversation=CONVERSATION, prompt="secret-prompt"
@@ -154,6 +161,7 @@ async def test_timeout_attempts_only_reach_admin_notice(
         is None
     )
     assert "test/one: ReadTimeout" in sent[0]
+    assert "backup/two: ConnectError" in sent[0]
     assert "secret-prompt" not in sent[0]
 
 

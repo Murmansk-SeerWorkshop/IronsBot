@@ -11,7 +11,7 @@ from ironsbot.integrations.http.ai import (
     AiApiTestResult,
     HttpAiCompletionClient,
 )
-from ironsbot.services.ai.client import AiRequestTimeoutError
+from ironsbot.services.ai.client import AiRequestConnectionError, AiRequestTimeoutError
 from ironsbot.services.ai.responses import AiResponseResult
 from tests.helpers.ai import configured_ai_config
 
@@ -165,6 +165,39 @@ def test_completion_skips_provider_after_account_failure(status: int) -> None:
         "https://primary.test/v1/chat/completions",
         "https://backup.test/v1/chat/completions",
     ]
+
+
+@pytest.mark.asyncio
+async def test_final_connect_error_keeps_safe_model_history(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    secret = "private-key-prompt-and-provider-body"
+    config = AiConfig(
+        provider_order=["primary", "backup"],
+        providers={
+            name: AiProviderConfig(
+                api_key=secret, base_url=f"https://{name}.test/v1", models=models
+            )
+            for name, models in (("primary", ["one", "two"]), ("backup", ["three"]))
+        },
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "primary.test":
+            return httpx.Response(404, json={"error": {"message": secret}})
+        raise httpx.ConnectError(secret, request=request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(AiRequestConnectionError) as caught:
+            await HttpAiCompletionClient(client, config).complete(
+                [{"role": "user", "content": secret}]
+            )
+    assert secret not in str(caught.value) + caplog.text
+    assert caught.value.attempts == (
+        "primary/one: HTTP 404 (http)",
+        "primary/two: HTTP 404 (http)",
+        "backup/three: ConnectError",
+    )
 
 
 @pytest.mark.asyncio
