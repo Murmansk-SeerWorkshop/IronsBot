@@ -667,6 +667,55 @@ async def test_cnb_is_not_used_for_success_or_missing_primary(
 
 
 @pytest.mark.asyncio
+async def test_type_icon_timeout_starts_after_network_admission(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(seer_images, "_ICON_REQUEST_TIMEOUT_SECONDS", 0.02)
+    calls = []
+
+    async def fetch(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.host)
+        if len(calls) == 1:
+            await asyncio.Event().wait()
+        return httpx.Response(200, content=PNG_DATA)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fetch)) as client:
+        clients = HttpClients(cache=client, origin=client)
+        clients.seer_asset_slots = asyncio.Semaphore(0)
+        source = HttpSeerImageSource(clients, asset_snapshot_getter=_asset_snapshot)
+        task = asyncio.create_task(source.fetch("element_type", "110", fallback=False))
+        await asyncio.sleep(0.08)
+        assert not task.done() and not calls
+        clients.seer_asset_slots.release()
+        assert await asyncio.wait_for(task, timeout=2) == PNG_DATA
+    assert calls == ["raw.githubusercontent.com", "cdn.jsdelivr.net"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["element_type", "pet_head"])
+async def test_bulk_icons_try_one_source_at_a_time_after_hedge_deadline(
+    kind: Any,
+) -> None:
+    calls = []
+
+    async def fetch(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.host)
+        if len(calls) == 1:
+            await asyncio.sleep(0.4)
+            assert len(calls) == 1
+            raise httpx.ConnectError("offline")
+        return httpx.Response(200, content=PNG_DATA)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fetch)) as client:
+        source = HttpSeerImageSource(
+            HttpClients(cache=client, origin=client),
+            asset_snapshot_getter=_asset_snapshot,
+        )
+        assert await source.fetch(kind, "110", fallback=False) == PNG_DATA
+    assert calls == ["raw.githubusercontent.com", "cdn.jsdelivr.net"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["missing", "match", "different"])
 async def test_head_primary_enforces_published_digest_when_known(mode: str) -> None:
     digest = None if mode == "missing" else _git_blob(PNG_DATA)
