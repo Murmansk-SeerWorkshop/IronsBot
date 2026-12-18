@@ -343,9 +343,9 @@ class _FakePeakQuery(_UnusedQueryService):
 class _FakeTeamQuery:
     @staticmethod
     def subscription_reply(
-        message: OutboundMessage, _context: object, _sessions: object
+        message: QueryReply, _context: object, _sessions: object
     ) -> OutboundMessage:
-        return message
+        return message.to_outbound()
 
     @staticmethod
     def parse_team_ids(text: str) -> tuple[int, ...]:
@@ -355,12 +355,12 @@ class _FakeTeamQuery:
         self,
         team_ids: tuple[int, ...],
         actor: TeamQueryActor,
-    ) -> str:
+    ) -> QueryReply:
         assert actor.actor.id == "opaque-member"
         assert actor.conversation is not None
         assert actor.conversation.id == "group-a"
         assert not actor.can_manage
-        return "战队:" + ",".join(str(value) for value in team_ids)
+        return QueryReply(text="战队:" + ",".join(str(value) for value in team_ids))
 
 
 class _FakeRankQueries:

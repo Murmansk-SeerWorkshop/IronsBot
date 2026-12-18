@@ -19,6 +19,7 @@ from ironsbot.core.player_references import PlayerReferenceChoice
 from ironsbot.services.portable_query_sessions import PortableQuerySessions
 from ironsbot.services.seer.player_id_resolver import PlayerIdResolver
 from ironsbot.services.seer.query_commands import team_query_input_matcher
+from ironsbot.services.seer.query_result import QueryReply
 from ironsbot.services.seer.team import SeerTeamQueryService, TeamQueryActor
 from ironsbot.services.seer.team_commands import build_team_query_operation
 from tests.helpers.onebot_events import GroupMemberRole, group_message_event
@@ -34,7 +35,7 @@ async def test_onebot_team_menu_uses_current_event_role(
     initial_role: GroupMemberRole, selection_role: GroupMemberRole
 ) -> None:
     service = Mock()
-    service.query_player_team = AsyncMock(return_value="team")
+    service.query_player_team = AsyncMock(return_value=QueryReply(text="team"))
     sessions = PortableQuerySessions()
     resolver = PlayerIdResolver(
         lambda _reference, _conversation: None,
@@ -76,9 +77,11 @@ async def test_team_operation_preserves_id_kind_and_selects_player_targets(
     text: str,
 ) -> None:
     service = Mock()
-    service.query = AsyncMock(return_value="team")
-    service.subscription_reply = lambda message, _context, _sessions: message
-    service.query_player_team = AsyncMock(return_value="player team")
+    service.query = AsyncMock(return_value=QueryReply(text="team"))
+    service.subscription_reply = lambda result, _context, _sessions: (
+        result.to_outbound()
+    )
+    service.query_player_team = AsyncMock(return_value=QueryReply(text="player team"))
     service.parse_team_ids = SeerTeamQueryService.parse_team_ids
     sessions = PortableQuerySessions()
     resolver = PlayerIdResolver(

@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from ironsbot.services.portable_query_sessions import PortableQuerySessions
     from ironsbot.services.seer.errors import ErrorMessageLookup
     from ironsbot.services.team.resource import TeamResourceService
+    from ironsbot.services.team.resource_subscriptions import TeamSubscriptionOffer
 
 from ironsbot.core.semantic_requests import ActionDefinition
 
@@ -62,6 +63,11 @@ class PlayerTeamLookup:
     error: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class TeamQueryReply(QueryReply):
+    offer: TeamSubscriptionOffer | None = None
+
+
 class SeerTeamQueryService:
     def __init__(
         self,
@@ -80,7 +86,7 @@ class SeerTeamQueryService:
 
     def subscription_reply(
         self,
-        message: OutboundMessage,
+        result: QueryReply,
         context: MessageInputContext,
         sessions: PortableQuerySessions,
     ) -> OutboundMessage:
@@ -88,20 +94,25 @@ class SeerTeamQueryService:
             subscription_confirmation,
         )
 
+        message = result.to_outbound()
+        if not isinstance(result, TeamQueryReply) or result.offer is None:
+            return message
         return subscription_confirmation(
-            self._team_resource, message, context, sessions
+            self._team_resource, message, context, sessions, result.offer
         )
 
     @staticmethod
     def parse_team_ids(text: str) -> tuple[int, ...]:
         return tuple(dict.fromkeys(int(item) for item in re.findall(r"\d+", text)))
 
-    async def query_player_team(self, player_id: int, actor: TeamQueryActor) -> str:
+    async def query_player_team(
+        self, player_id: int, actor: TeamQueryActor
+    ) -> QueryReply:
         lookup = await self.lookup_player_team(player_id)
         if lookup.error is not None:
-            return lookup.error
+            return QueryReply(text=lookup.error)
         if lookup.team_id is None:
-            return f"米米号 {player_id} 当前未加入战队。"
+            return QueryReply(text=f"米米号 {player_id} 当前未加入战队。")
         return await self.query((lookup.team_id,), actor)
 
     async def lookup_player_team(self, player_id: int) -> PlayerTeamLookup:
@@ -148,11 +159,13 @@ class SeerTeamQueryService:
         self,
         team_ids: tuple[int, ...],
         actor: TeamQueryActor,
-    ) -> str:
+    ) -> QueryReply:
         if len(team_ids) > MAX_TEAM_QUERY_IDS:
-            return f"一次最多查询 {MAX_TEAM_QUERY_IDS} 个战队，请分开查询。"
+            return QueryReply(
+                text=f"一次最多查询 {MAX_TEAM_QUERY_IDS} 个战队，请分开查询。"
+            )
         messages: list[str] = []
-        subscription_prompt: str | None = None
+        subscription_prompt: TeamSubscriptionOffer | None = None
         has_successful_reply = False
         for index, team_id in enumerate(team_ids):
             if not is_valid_team_id(team_id):
@@ -191,12 +204,12 @@ class SeerTeamQueryService:
             if subscription_prompt is None:
                 subscription_prompt = self._subscription_prompt(actor, team_info)
 
-        if subscription_prompt is not None:
-            messages.append(subscription_prompt)
         reply = "\n\n".join(messages)
-        if not has_successful_reply or self._external_references is None:
-            return reply
-        return self._external_references.append(reply, SeerInfoReference.TEAM_QUERY)
+        if has_successful_reply and self._external_references is not None:
+            reply = self._external_references.append(
+                reply, SeerInfoReference.TEAM_QUERY
+            )
+        return TeamQueryReply(text=reply, offer=subscription_prompt)
 
     async def _query_one(
         self,
@@ -229,7 +242,7 @@ class SeerTeamQueryService:
         self,
         actor: TeamQueryActor,
         team_info: Any,
-    ) -> str | None:
+    ) -> TeamSubscriptionOffer | None:
         if actor.conversation is None or actor.conversation.kind != "group":
             return None
         return self._team_resource.offer_subscription(
@@ -245,15 +258,13 @@ def player_team_detail_action(
     service: SeerTeamQueryService,
 ) -> PlayerDetailExtensionAction:
     async def query(request: PlayerDetailActionRequest) -> QueryReply:
-        return QueryReply(
-            text=await service.query_player_team(
-                request.player_id,
-                TeamQueryActor(
-                    request.actor,
-                    request.conversation,
-                    request.can_manage,
-                ),
-            )
+        return await service.query_player_team(
+            request.player_id,
+            TeamQueryActor(
+                request.actor,
+                request.conversation,
+                request.can_manage,
+            ),
         )
 
     return PlayerDetailExtensionAction(
@@ -265,9 +276,7 @@ def player_team_detail_action(
         query=query,
         action=ActionDefinition("player_team", "玩家所属战队"),
         work_unit="team",
-        present=lambda result, context, sessions: service.subscription_reply(
-            result.to_outbound(), context, sessions
-        ),
+        present=service.subscription_reply,
     )
 
 
