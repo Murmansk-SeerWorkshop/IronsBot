@@ -412,6 +412,42 @@ async def test_batches_finish_before_next_batch_starts() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_interrupted_batch_joins_siblings_before_return(*, cancel: bool) -> None:
+    started = asyncio.Event()
+    release = asyncio.Event()
+    stopped = asyncio.Event()
+    sent: list[int] = []
+
+    async def send(index: int) -> None:
+        if index == 0:
+            await started.wait()
+            if cancel:
+                raise asyncio.CancelledError
+            message = "batch interrupted"
+            raise RuntimeError(message)
+        if index == 1:
+            started.set()
+            try:
+                await release.wait()
+            finally:
+                await asyncio.sleep(0)
+                stopped.set()
+        sent.append(index)
+
+    expected = asyncio.CancelledError if cancel else RuntimeError
+    try:
+        with pytest.raises(expected):
+            await run_delivery_batches([0, 1, 2], send, batch_size=2)
+        assert stopped.is_set()
+    finally:
+        release.set()
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+    assert sent == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("limit", [-1, 2])
 async def test_failed_targets_halve_and_next_dynamic_resets(
     tmp_path: Path,
