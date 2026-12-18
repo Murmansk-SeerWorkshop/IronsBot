@@ -121,6 +121,7 @@ def register_rank_page_refresh_jobs(
             "cron",
             args=[headless, service],
             minute=minute_pattern,
+            second=config.interval_offset_seconds,
             jitter=config.schedule_jitter_seconds,
             job_id="rank_page_refresh_interval",
         )
