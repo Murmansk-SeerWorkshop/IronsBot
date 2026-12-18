@@ -6,12 +6,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import count
 from typing import TYPE_CHECKING
 
 from ironsbot.core.delivery_attempt import delivery_round
-from ironsbot.core.outbound import DeliveryFailureKind
+from ironsbot.core.outbound import DeliveryFailureKind, SendResult
 from ironsbot.core.platform import reference_digest
 from ironsbot.services.messaging.retry_batches import (
     retry_batch_size,
@@ -21,10 +21,12 @@ from ironsbot.services.messaging.retry_batches import (
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
-    from ironsbot.core.outbound import SendResult
     from ironsbot.core.platform import ConversationRef
     from ironsbot.services.bilibili.delivery_ledger import DynamicDeliveryLedger
-    from ironsbot.services.messaging.proactive_delivery import ProactiveDeliveryPolicy
+    from ironsbot.services.messaging.proactive_delivery import (
+        ProactiveDeliveryPolicy,
+        ProactiveDeliverySummary,
+    )
 
 BILI_RETRY_DELAYS = (2.0, 5.0, 10.0)
 logger = logging.getLogger(__name__)
@@ -197,3 +199,40 @@ class DynamicRetryPlan:
                     for result in failures.values()
                 ),
             )
+
+
+def capture_failures(
+    ledger: DynamicDeliveryLedger | None,
+    summary: ProactiveDeliverySummary,
+    failures: dict[tuple[ConversationRef, str], SendResult],
+    *,
+    stage: str,
+    dynamic_id: str,
+) -> None:
+    """Record one delivery stage without charging deferred transports a retry."""
+    failed = set(summary.failed)
+    recorded: set[ConversationRef] = set()
+    for conversation, result in summary.results:
+        recorded.add(conversation)
+        key = (conversation, stage)
+        if result.delivered:
+            failures.pop(key, None)
+        elif result.failure_kind is DeliveryFailureKind.TRANSPORT_UNAVAILABLE:
+            if ledger is not None:
+                ledger.defer_stage(dynamic_id, conversation, stage, result)
+            failures[key] = result
+        elif conversation in failed and result.attempted:
+            if ledger is None:
+                previous = failures.get(key)
+                failures[key] = replace(
+                    result,
+                    attempt_count=(previous.attempt_count if previous else 0) + 1,
+                )
+            else:
+                failures[key] = result
+    for conversation in failed - recorded:
+        failures[(conversation, stage)] = SendResult(
+            delivered=False,
+            error_code="delivery_failed",
+            failure_kind=DeliveryFailureKind.PERMANENT,
+        )

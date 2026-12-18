@@ -3,11 +3,12 @@
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING
 
 from ironsbot.core.failure_text import safe_platform_message
 from ironsbot.core.outbound import DeliveryFailureKind
-from ironsbot.core.platform import Platform
+from ironsbot.core.platform import Platform, reference_digest
 from ironsbot.services.error_diagnostics import DiagnosticFormatter, ErrorDiagnostic
 
 if TYPE_CHECKING:
@@ -22,11 +23,25 @@ def failure_context(
     uid: int,
     failures: dict[tuple[ConversationRef, str], SendResult],
 ) -> ErrorDiagnostic:
-    return ErrorDiagnostic.background(
+    diagnostic = ErrorDiagnostic.background(
         "B站动态投递",
         "send",
-        task=f"动态 {item.get('id_str', '未提供')} / UID {uid} / {len(failures)}阶段",
+        task=f"动态 {item.get('id_str', '未提供')} / UID {uid}",
     )
+    for (target, stage), result in failures.items():
+        identity = result.execution_identity
+        logging.getLogger(__name__).error(
+            "Bilibili error_id=%s target=%s stage=%s attempts=%d bot=%s code=%s",
+            diagnostic.error_id,
+            reference_digest(target.id),
+            stage,
+            result.attempt_count,
+            identity.describe()
+            if identity and identity.account_id.isdecimal()
+            else "未确定",
+            result.error_code,
+        )
+    return diagnostic
 
 
 def delivery_failure_text(
@@ -42,50 +57,37 @@ def delivery_failure_text(
         if isinstance(diagnostics, DiagnosticFormatter)
         else DiagnosticFormatter()
     )
-    grouped: dict[str, dict[ConversationRef, list[str]]] = {}
+    grouped: dict[str, dict[str, int]] = {}
     secrets = tuple(
         {target.id for target, _ in failures if target.platform is Platform.QQ_OFFICIAL}
     )
-    labels = {"link": "链接", "text": "正文", "image": "图片"}
-    for (target, stage), result in failures.items():
+    for (target, _stage), result in failures.items():
         reason = _failure_reason(result)
         if result.http_status:
             reason += f"｜HTTP {result.http_status}"
         if result.error_message:
             reason += f"｜底层原因：{result.error_message}"
         reason = safe_platform_message(reason, secrets=secrets)
-        identity = result.execution_identity
-        bot = (
-            identity.describe()
-            if identity and identity.account_id.isdecimal()
-            else "未确定"
-        )
-        stage_name = labels.get(stage.partition(":")[0], "其他")
-        detail = f"{stage_name}（已尝试{result.attempt_count}次）｜执行机器人：{bot}"
-        grouped.setdefault(reason, {}).setdefault(target, []).append(detail)
-    lines = []
+        label = formatter.target_label(target).partition("｜账号：")[0]
+        if (
+            diagnostics is None
+            and target.platform is Platform.ONEBOT
+            and target.id.isdecimal()
+        ):
+            label = f"{'群' if target.kind == 'group' else '私聊'} {target.id}"
+        targets = grouped.setdefault(reason, {})
+        targets[label] = targets.get(label, 0) + 1
+    lines = [
+        "B站动态发送失败",
+        f"B站账号：{name}（UID：{uid}）｜动态ID：{dynamic_id}",
+        f"未完成 {len(failures)} 项，已完成内容不重发，结果不确定的项目不自动补发。",
+    ]
     for reason, targets in grouped.items():
-        count = sum(map(len, targets.values()))
-        lines.append(f"原因：{reason}｜影响范围：{len(targets)} 个目标、{count} 个阶段")
-        for target, details in targets.items():
-            label = formatter.target_label(target)
-            if (
-                diagnostics is None
-                and target.platform is Platform.ONEBOT
-                and target.id.isdecimal()
-            ):
-                label = f"{'群' if target.kind == 'group' else '私聊'} {target.id}"
-            lines.append(
-                f"失败目标：{label}｜失败阶段：{'；'.join(dict.fromkeys(details))}"
-            )
-    return (
-        "⚠️ B站动态部分阶段发送失败\n"
-        f"未完成 {len(failures)} 个发送阶段；已完成内容不重发。其他成功阶段不受影响。\n"
-        "结果不确定的项目不自动补发。\n"
-        f"B站账号：{name}（UID：{uid}）\n动态ID：{dynamic_id}\n"
-        + "\n".join(lines)
-        + "\n仅列出重试耗尽或不可安全补发的项目。"
-    )
+        lines.append(
+            f"原因：{reason}｜{sum(targets.values())} 项，{len(targets)} 个目标"
+        )
+        lines.extend(f"失败目标：{label}" for label in targets)
+    return "\n".join(lines)
 
 
 def _failure_reason(result: SendResult) -> str:
