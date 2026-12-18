@@ -14,6 +14,7 @@ from ironsbot.services.seer.rank_list_global_messages import (
 )
 
 _PROBE_LIMIT_MESSAGE = "已达到分数查找探针上限，完整同分范围尚未确认。"
+_PAGE_LIMIT_MESSAGE = "已达到同分查询上限，结果不完整。"
 
 
 def format_global_rank_score_message(
@@ -26,9 +27,11 @@ def format_global_rank_score_message(
     score_text = format_global_rank_score(result.target_score, spec)
     if not result.queried:
         return f"❌{spec.title}分数查询未启用。"
+    incomplete = result.budget_exhausted or result.truncated
+    reason = _PROBE_LIMIT_MESSAGE if result.budget_exhausted else _PAGE_LIMIT_MESSAGE
     if not result.items:
-        if result.budget_exhausted:
-            return f"❌{spec.title}分数查询未完成。\n{_PROBE_LIMIT_MESSAGE}"
+        if incomplete:
+            return f"❌{spec.title}分数查询未完成。\n{reason}"
         if result.boundary_score is None:
             return f"❌找不到{spec.title}数据。"
         if result.target_score < result.boundary_score:
@@ -53,7 +56,7 @@ def format_global_rank_score_message(
     end_rank = result.end_rank or shown[-1].rank_index + 1
     population = (
         f"已确认 {len(result.items)} 人"
-        if result.budget_exhausted
+        if incomplete
         else f"第 {start_rank}-{end_rank} 名，共 {result.total_count} 人"
     )
     lines = [f"{spec.title}（{score_text}，{population}，截至{timestamp}）"]
@@ -61,16 +64,12 @@ def format_global_rank_score_message(
         format_global_rank_line(item, index=item.rank_index, spec=spec)
         for item in shown
     )
-    population_count = (
-        len(result.items) if result.budget_exhausted else result.total_count
-    )
+    population_count = len(result.items) if incomplete else result.total_count
     hidden_count = max(population_count - len(shown), len(result.items) - len(shown))
     if hidden_count > 0:
         lines.append(f"...另 {hidden_count} 人未展示")
-    if result.budget_exhausted:
-        lines.append(_PROBE_LIMIT_MESSAGE)
-    elif result.truncated:
-        lines.append("同分段过长，已按安全上限停止继续翻页。")
+    if incomplete:
+        lines.append(reason)
     return "\n".join(lines)
 
 
@@ -109,6 +108,7 @@ def score_player_items_for_display(result: Any, display_limit: int) -> list[Any]
         return score_items_for_display(result.items, display_limit)
     if (
         result.budget_exhausted
+        or result.truncated
         or result.boundary_score is None
         or result.target_score < result.boundary_score
     ):
