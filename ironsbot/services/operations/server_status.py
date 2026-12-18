@@ -92,12 +92,24 @@ class ServerStatusService:
             f"临时专用会话：{dedicated_online} 在线",
             f"当前合计：{public_online + dedicated_online} 在线",
         ]
+        active = self._headless.active_request_categories
+        if active:
+            details = "、".join(
+                f"#{index} {category}" for index, category in active.items()
+            )
+            lines.append(f"公共查询执行中：{details}")
         pending = getattr(self._headless, "pending_request_counts", {})
         queued = _format_public_pool_queue(pending)
         if queued:
             lines.append(f"公共查询等待：{queued}")
         if self._dedicated_sessions is not None:
-            labels = self._dedicated_sessions.active_sessions_by_label
+            labels: dict[str, int] = {}
+            for (
+                label,
+                count,
+            ) in self._dedicated_sessions.active_sessions_by_label.items():
+                category = label if label in {"幸运橱窗", "橱窗"} else "其他会话"
+                labels[category] = labels.get(category, 0) + count
             if labels:
                 details = "、".join(
                     f"{label} {count}" for label, count in sorted(labels.items())
