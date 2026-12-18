@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, cast
 import pytest
 
 from ironsbot.app.lifecycle import TaskOwner
+from ironsbot.integrations.storage import seer_assets
 from ironsbot.integrations.storage.seer_assets import (
     SeerAssetStore,
     SeerAssetStoreLimits,
@@ -302,6 +303,34 @@ async def test_asset_store_refetches_corrupt_disk_asset(tmp_path: Path) -> None:
     source = FakeImageSource(result=b"replacement")
     assert await _store(source, tmp_path).fetch("pet_head", "3") == b"replacement"
     assert source.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_missing_assets_evict_oldest_and_expire_unrelated_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    now = 0.0
+    monkeypatch.setattr(seer_assets, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(seer_assets, "_MAX_MISSING_ASSETS", SECOND_FETCH_COUNT)
+    source = FakeImageSource(error=ImageSourceStatusError(410, "Gone"))
+    store = _store(source, tmp_path)
+
+    async def miss(key: str) -> None:
+        with pytest.raises(ImageSourceStatusError):
+            await store.fetch("item", key, fallback=False)
+
+    for key in ("1", "2", "3"):
+        await miss(key)
+    calls = source.calls
+    await miss("2")
+    assert source.calls == calls
+    await miss("1")
+    assert source.calls == calls + 1
+    now = 301.0
+    await miss("4")
+    assert len(store._negative) == 1
 
 
 @pytest.mark.asyncio
