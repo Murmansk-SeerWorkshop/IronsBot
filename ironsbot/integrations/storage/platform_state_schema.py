@@ -7,6 +7,7 @@ repositories get their own narrow table APIs after the migration is enabled.
 
 from __future__ import annotations
 
+import json
 from contextlib import closing
 from typing import TYPE_CHECKING
 
@@ -16,6 +17,7 @@ from ironsbot.integrations.storage.platform_identity import (
     ConversationIdentityColumns,
 )
 from ironsbot.integrations.storage.platform_state_copy import (
+    PlatformStateDataError,
     contains_platform_identities,
     copy_platform_identity_tables,
 )
@@ -72,6 +74,45 @@ QQ_IDENTITY_TABLES = frozenset(
 )
 RUNTIME_IDENTITY_TABLES = frozenset({"pending_team_audit_reminders"})
 AI_IDENTITY_TABLES = frozenset({"messages"})
+
+
+def normalize_official_owners(db: sqlite3.Connection, tables: frozenset[str]) -> bool:
+    """Rewrite only owner keys on staging databases, never delivery addresses."""
+    before = db.total_changes
+    for table in sorted(tables):
+        if not state_table_exists(db, table):
+            continue
+        rows = db.execute(
+            f"SELECT DISTINCT principal_id FROM {table} "
+            "WHERE principal_kind = 'official_endpoint'"
+        ).fetchall()
+        for (old,) in rows:
+            try:
+                fields = json.loads(old)
+            except (TypeError, ValueError) as error:
+                raise PlatformStateDataError.invalid_target_type(
+                    table, "principal_id"
+                ) from error
+            match fields:
+                case [
+                    "qq_official",
+                    str(app),
+                    "user" | "member",
+                    str(openid),
+                    str(),
+                ] if app and openid:
+                    new = json.dumps(
+                        (app, openid), ensure_ascii=True, separators=(",", ":")
+                    )
+                case _:
+                    continue
+            db.execute(
+                f"UPDATE OR ABORT {table} SET principal_id=? "
+                "WHERE principal_kind='official_endpoint' AND principal_id=?",
+                (new, old),
+            )
+    return db.total_changes != before
+
 
 _ACTOR_COLUMNS = """
     actor_platform TEXT NOT NULL,
