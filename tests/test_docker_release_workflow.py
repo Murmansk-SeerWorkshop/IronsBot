@@ -170,7 +170,7 @@ def test_docker_current_feed_is_verified_before_publication() -> None:
     gate = "Verify SeerAPI pair in Linux candidate"
     fetch = "Fetch checksum-verified SeerAPI latest release"
     build = "Build runtime candidate"
-    publish = "Build and Publish"
+    publish = "Publish verified candidate"
     assert names.index(fetch) < names.index(build) < names.index(gate)
     assert names.index(gate) < names.index("Confirm main has not moved")
     assert names.index("Confirm main has not moved") < names.index(publish)
@@ -180,8 +180,8 @@ def test_docker_current_feed_is_verified_before_publication() -> None:
     assert "--network none" in steps[gate]["run"]
     assert "manager.load_from_file" in steps[gate]["run"]
     assert "SeerAPI current release is not ready" in steps[gate]["run"]
-    for name in (build, publish):
-        assert "IRONSBOT_PAIRED_SEERAPI" not in steps[name]["with"]["build-args"]
+    assert "IRONSBOT_PAIRED_SEERAPI" not in steps[build]["with"]["build-args"]
+    assert "IRONSBOT_PAIRED_SEERAPI" not in steps[publish]["run"]
 
 
 def test_docker_release_requires_behavior_checks_before_build_and_publish() -> None:
@@ -198,7 +198,7 @@ def test_docker_release_requires_behavior_checks_before_build_and_publish() -> N
         < names.index(verification["name"])
         < names.index("Build runtime candidate")
     )
-    assert names.index(verification["name"]) < names.index("Build and Publish")
+    assert names.index(verification["name"]) < names.index("Publish verified candidate")
     assert "if" not in verification
     assert "pytest -q --tb=short" in verification["run"]
     assert "ruff check ironsbot tests" in verification["run"]
@@ -445,9 +445,78 @@ def test_missing_digest_fails_without_pulling_a_mutable_tag(tmp_path: Path) -> N
     assert not (tmp_path / "docker-calls.txt").exists()
 
 
+@pytest.mark.parametrize("scenario", ["ok", "mismatch", "advanced", "partial", "tag"])
+def test_promotion_verifies_each_registry_before_latest(
+    tmp_path: Path, scenario: str
+) -> None:
+    publish = next(
+        step for step in _steps() if step["name"] == "Publish verified candidate"
+    )
+    script = tmp_path / "promotion.sh"
+    script.write_text(
+        """
+git() { echo "$REMOTE refs/heads/main"; }
+docker() {
+    case "$1" in
+        image)
+            if [[ "$3" == hub@* ]]; then echo "$ACTUAL"
+            else echo "$CANDIDATE_ID"; fi ;;
+        push) echo "$2" >> pushes
+            if [[ "$2" == hub:latest && "$CASE" == partial ]]; then return 1; fi
+            echo "digest: sha256:$HASH size: 123" ;;
+        tag|pull) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+"""
+        + publish["run"],
+        encoding="utf-8",
+        newline="\n",
+    )
+    sha = "b" * 40
+    pinned = [f"{repo}:sha-{sha}" for repo in ("ghcr", "hub")]
+    latest = ["ghcr:latest", "hub:latest"]
+    mutable = (
+        ["ghcr:v1.0.0", "hub:v1.0.0"]
+        if scenario == "tag"
+        else ["ghcr:main", "hub:test"]
+    )
+    result = subprocess.run(
+        [_bash(), "--noprofile", "--norc", script.name],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "GITHUB_SHA": sha,
+            "CANDIDATE_ID": "tested",
+            "ACTUAL": "other" if scenario == "mismatch" else "tested",
+            "GITHUB_REF": "refs/tags/v1.0.0"
+            if scenario == "tag"
+            else "refs/heads/main",
+            "REMOTE": "moved" if scenario in {"advanced", "tag"} else sha,
+            "CASE": scenario,
+            "HASH": "a" * 64,
+            "GITHUB_STEP_SUMMARY": "summary",
+            "GITHUB_OUTPUT": "outputs",
+            "RUNNER_TEMP": ".",
+            "IMAGE_TAGS": "\n".join(latest + mutable + pinned),
+        },
+        check=False,
+        capture_output=True,
+    )
+    assert (result.returncode == 0) == (scenario in {"ok", "tag"})
+    if scenario == "partial":
+        assert b"Latest promotion incomplete" in result.stdout
+    expected = pinned.copy()
+    if scenario in {"ok", "partial", "tag"}:
+        expected.extend(mutable)
+    if scenario in {"ok", "partial"}:
+        expected.extend(latest)
+    assert (tmp_path / "pushes").read_text().splitlines() == expected
+
+
 def test_release_connects_measurement_to_build_digest_and_artifact() -> None:
     steps = _steps()
-    build = next(step for step in steps if step["name"] == "Build and Publish")
+    build = next(step for step in steps if step["name"] == "Publish verified candidate")
     measure = next(
         step for step in steps if step["name"] == "Record published image size"
     )
@@ -476,17 +545,25 @@ def test_runtime_candidate_is_smoked_before_registry_login_and_publish() -> None
     dockerhub_login = next(
         step for step in steps if step["name"] == "Login to Docker Hub"
     )
-    publish = next(step for step in steps if step["name"] == "Build and Publish")
+    publish = next(
+        step for step in steps if step["name"] == "Publish verified candidate"
+    )
 
     assert candidate["with"]["load"] is True
     assert candidate["with"]["push"] is False
-    assert candidate["with"]["context"] == publish["with"]["context"] == "."
-    assert candidate["with"]["labels"] == publish["with"]["labels"]
+    assert candidate["with"]["context"] == "."
+    assert candidate["with"]["labels"] == "${{ steps.metadata.outputs.labels }}"
+    assert (
+        sum("docker/build-push-action" in step.get("uses", "") for step in steps) == 1
+    )
+    assert publish["env"]["CANDIDATE_ID"] == "${{ steps.candidate.outputs.imageid }}"
+    assert 'docker tag "$CANDIDATE_ID" "$tag"' in publish["run"]
+    assert 'docker pull "$repo@$digest"' in publish["run"]
     expected_project_url = (
         "IRONSBOT_PROJECT_URL=${{ github.server_url }}/${{ github.repository }}"
     )
     assert expected_project_url in candidate["with"]["build-args"]
-    assert expected_project_url in publish["with"]["build-args"]
+    assert "docker build" not in publish["run"]
     assert steps.index(candidate) < steps.index(smoke)
     assert steps.index(smoke) < steps.index(ghcr_login) < steps.index(publish)
     assert steps.index(smoke) < steps.index(dockerhub_login) < steps.index(publish)
@@ -558,7 +635,9 @@ def test_candidate_growth_gate_precedes_publish_and_keeps_evidence() -> None:
         for step in steps
         if step["name"] == "Upload candidate image growth evidence"
     )
-    publish = next(step for step in steps if step["name"] == "Build and Publish")
+    publish = next(
+        step for step in steps if step["name"] == "Publish verified candidate"
+    )
 
     assert steps.index(dockerhub_login) < steps.index(growth) < steps.index(upload)
     assert steps.index(upload) < steps.index(publish)
@@ -747,7 +826,9 @@ def test_runtime_python_baseline_is_consistent() -> None:
     candidate = next(
         step for step in _steps() if step["name"] == "Build runtime candidate"
     )
-    publish = next(step for step in _steps() if step["name"] == "Build and Publish")
+    publish = next(
+        step for step in _steps() if step["name"] == "Publish verified candidate"
+    )
 
     assert expected == "3.11"
     assert project["project"]["requires-python"] == f">={expected}, <4.0"
@@ -763,9 +844,8 @@ def test_runtime_python_baseline_is_consistent() -> None:
     version_argument = "PYTHON_VERSION=${{ env.PYTHON_VERSION }}"
     extra_argument = "IRONSBOT_RUNTIME_EXTRA=${{ env.IRONSBOT_RUNTIME_EXTRA }}"
     assert version_argument in candidate["with"]["build-args"]
-    assert version_argument in publish["with"]["build-args"]
     assert extra_argument in candidate["with"]["build-args"]
-    assert extra_argument in publish["with"]["build-args"]
+    assert "build-args" not in publish.get("with", {})
     assert 'extra_args=(--extra "$IRONSBOT_RUNTIME_EXTRA")' in audit["run"]
     assert workflow["env"]["IRONSBOT_RUNTIME_EXTRA"] == "qq-official"
 
