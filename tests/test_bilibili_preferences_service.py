@@ -1,6 +1,8 @@
 import sqlite3
 from pathlib import Path
 
+import pytest
+
 from ironsbot.core.platform import ConversationRef, Platform
 from ironsbot.integrations.storage.bilibili_preferences import (
     SqliteBiliPushPreferenceStore,
@@ -128,7 +130,10 @@ def test_bili_preferences_merge_by_group_principal_and_latest_update(
         assert connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
 
 
-def test_v3_bili_preferences_migrate_to_principal_ownership(tmp_path: Path) -> None:
+@pytest.mark.parametrize("conflict", [False, True])
+def test_v3_bili_preferences_migrate_to_principal_ownership(
+    tmp_path: Path, *, conflict: bool
+) -> None:
     path = tmp_path / "bili_preferences.sqlite"
     with sqlite3.connect(path) as connection:
         connection.executescript(
@@ -190,6 +195,19 @@ def test_v3_bili_preferences_migrate_to_principal_ownership(tmp_path: Path) -> N
     store = SqliteBiliPushPreferenceStore(path)
     conversation = ConversationRef(Platform.ONEBOT, "group", "1001")
 
+    if conflict:
+        with sqlite3.connect(path) as connection:
+            connection.execute(
+                "INSERT INTO bili_push_preferences VALUES "
+                "('onebot','other','group','1001',123456,'link','old')"
+            )
+        with pytest.raises(sqlite3.IntegrityError):
+            store.get_mode(conversation, 123456)
+        with sqlite3.connect(path) as connection:
+            assert connection.execute(
+                "SELECT mode FROM bili_push_preferences ORDER BY 1"
+            ).fetchall() == [("full",), ("link",)]
+        return
     assert store.get_mode(conversation, 123456) == "full"
     assert store.category_muted(conversation, 123456, "lottery") is True
     assert store.category_muted(conversation, 123456, "winning") is True

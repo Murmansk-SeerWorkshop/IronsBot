@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import sqlite3
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
@@ -25,6 +24,7 @@ from ironsbot.integrations.storage.sqlite import (
 from ironsbot.services.identity_principals import default_conversation_principal
 
 if TYPE_CHECKING:
+    import sqlite3
     from collections.abc import Callable
     from pathlib import Path
 
@@ -155,17 +155,14 @@ class SqliteRankDisplayStore:
         self._principal_for = principal_for
 
     def get(self, conversation: ConversationRef) -> int | None:
-        try:
-            with self._database.connect() as conn:
-                row = conn.execute(
-                    """
-                    SELECT display_limit FROM group_rank_display_limits
-                    WHERE principal_kind = ? AND principal_id = ?
-                    """,
-                    self._owner_values(conversation),
-                ).fetchone()
-        except sqlite3.Error:
-            return None
+        with self._database.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT display_limit FROM group_rank_display_limits
+                WHERE principal_kind = ? AND principal_id = ?
+                """,
+                self._owner_values(conversation),
+            ).fetchone()
         return int(row[0]) if row is not None else None
 
     def set(
