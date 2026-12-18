@@ -157,12 +157,16 @@ class PortableSessionState:
         return None
 
     def _matches_anchor(
-        self, pending: _PendingSelection, context: MessageInputContext
+        self,
+        pending: _PendingSelection | _PendingTextInput,
+        context: MessageInputContext,
     ) -> bool:
         if context.message.reply_to_is_receipt:
             return context.message.reply_to_id in pending.anchor_ids
         if context.reply_reference_ids & pending.anchor_ids:
             return True
+        if isinstance(pending, _PendingTextInput):
+            return False
         quoted = context.message.quoted_content
         if (
             context.message.platform is not Platform.QQ_OFFICIAL
@@ -221,12 +225,7 @@ class PortableSessionState:
         context: MessageInputContext,
     ) -> bool:
         return not context.is_reply or (
-            pending is not None
-            and (
-                self._matches_anchor(pending, context)
-                if isinstance(pending, _PendingSelection)
-                else bool(context.reply_reference_ids & pending.anchor_ids)
-            )
+            pending is not None and self._matches_anchor(pending, context)
         )
 
     def reserve_responses(

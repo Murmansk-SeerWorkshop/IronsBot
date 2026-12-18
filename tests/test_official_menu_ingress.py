@@ -31,6 +31,7 @@ from ironsbot.services.portable_commands import PortableCommandRouter
 from ironsbot.services.portable_query_sessions import (
     PortableMenuSpec,
     PortableQuerySessions,
+    PortableTextInputSpec,
 )
 
 
@@ -237,6 +238,27 @@ async def test_replaced_menu_rejects_old_receipt_with_identical_text(
         sessions.quoted_owner(_event("B", "1", quote="old-id", shape="mixed")) is None
     )
     assert sessions.quoted_owner(_event("B", "1", quote="local-index")) == owner
+
+
+@pytest.mark.asyncio
+async def test_text_input_prefers_explicit_receipt_over_local_index() -> None:
+    sessions = PortableQuerySessions()
+    owner = _event("A", "schedule")
+    submit = AsyncMock(return_value=OutboundMessage.from_text("ok"))
+    prompt = sessions.offer_text_input(
+        owner,
+        PortableTextInputSpec(submit=submit, prompt=OutboundMessage.from_text("time")),
+    )
+    sessions.record_delivery(
+        owner, prompt, SendResult(delivered=True, message_id="local-index")
+    )
+    stale = _event("A", "22:30", quote="old-id", shape="mixed")
+    assert not sessions.recognizes_response("22:30", stale)
+    assert await sessions.select("22:30", stale) is None
+    submit.assert_not_awaited()
+    current = _event("A", "22:30", quote="local-index", shape="reference")
+    assert await sessions.select("22:30", current) is not None
+    submit.assert_awaited_once()
 
 
 @pytest.mark.asyncio
