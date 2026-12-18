@@ -7,6 +7,11 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
+from ironsbot.services.operations.game_query import (
+    GAME_UNAVAILABLE,
+    MAINTENANCE,
+    maintenance_active,
+)
 from ironsbot.services.operations.headless_errors import (
     DisconnectedError,
     NotLoggedInError,
@@ -127,11 +132,15 @@ class SeerTeamQueryService:
                     game.get_user_info(player_id),
                     timeout=self._config.timeout_seconds,
                 )
-        except TimeoutError:
-            return PlayerTeamLookup(
-                error=f"米米号 {player_id} 的所属战队查询超时，请稍后再试。"
-            )
-        except (NotLoggedInError, DisconnectedError) as error:
+        except GAME_UNAVAILABLE as error:
+            if maintenance_active(self._headless):
+                return PlayerTeamLookup(error=MAINTENANCE)
+            if isinstance(error, TimeoutError):
+                return PlayerTeamLookup(
+                    error=f"米米号 {player_id} 的所属战队查询超时，请稍后再试。"
+                )
+            if not isinstance(error, (NotLoggedInError, DisconnectedError)):
+                return PlayerTeamLookup(error="游戏连接暂不可用，请稍后再试。")
             await self._headless.mark_unavailable(str(error), source="战队查询")
             return PlayerTeamLookup(
                 error=format_player_query_error(
@@ -155,7 +164,7 @@ class SeerTeamQueryService:
         team_id = int(getattr(info, "team_id", 0) or 0)
         return PlayerTeamLookup(team_id=team_id or None)
 
-    async def query(  # noqa: C901 - distinct query failures retain their messages
+    async def query(  # noqa: C901, PLR0912 - distinct query failures retain their messages
         self,
         team_ids: tuple[int, ...],
         actor: TeamQueryActor,
@@ -173,20 +182,23 @@ class SeerTeamQueryService:
                 continue
             try:
                 message, team_info = await self._query_one(team_id)
-            except (NotLoggedInError, DisconnectedError) as error:
-                await self._headless.mark_unavailable(
-                    str(error),
-                    source="战队查询",
-                )
-                messages.append(_format_team_unavailable_message(team_id))
+            except GAME_UNAVAILABLE as error:
+                if maintenance_active(self._headless):
+                    messages.append(f"战队 {team_id}：{MAINTENANCE}")
+                elif isinstance(error, TimeoutError):
+                    messages.append(_format_team_timeout_message(team_id))
+                    continue
+                else:
+                    if isinstance(error, (NotLoggedInError, DisconnectedError)):
+                        await self._headless.mark_unavailable(
+                            str(error), source="战队查询"
+                        )
+                    messages.append(_format_team_unavailable_message(team_id))
                 if remaining := team_ids[index + 1 :]:
                     messages.append(
                         "未继续查询的战队：" + "、".join(map(str, remaining))
                     )
                 break
-            except TimeoutError:
-                messages.append(_format_team_timeout_message(team_id))
-                continue
             except SocketRecvError as error:
                 messages.append(
                     _format_team_socket_error_message(

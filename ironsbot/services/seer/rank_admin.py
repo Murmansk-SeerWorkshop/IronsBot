@@ -5,6 +5,11 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from ironsbot.services.operations.game_query import (
+    GAME_UNAVAILABLE,
+    MAINTENANCE,
+    maintenance_active,
+)
 from ironsbot.services.operations.headless_errors import SocketRecvError
 from ironsbot.services.seer.rank_cache_messages import (
     build_local_rank_cache_status_message,
@@ -132,7 +137,13 @@ class RankAdminService:
                 actor=actor,
                 label="手动缓存榜单",
             )
-        except (TimeoutError, SocketRecvError, ValueError) as error:
+        except (*GAME_UNAVAILABLE, SocketRecvError, ValueError) as error:
+            if isinstance(error, GAME_UNAVAILABLE) and maintenance_active(
+                self._headless
+            ):
+                return RankListPreparedReply(MAINTENANCE, request_succeeded=False)
+            if not isinstance(error, (TimeoutError, SocketRecvError, ValueError)):
+                raise
             return RankListPreparedReply(
                 range_failure(command.start_rank, command.end_rank, error),
                 request_succeeded=False,

@@ -19,6 +19,11 @@ from ironsbot.extensions.contracts import (
 )
 from ironsbot.integrations.seer_data.pet_image_assets import load_pet_image_assets
 from ironsbot.integrations.storage.sqlite import SqliteDatabase, SqliteMigration
+from ironsbot.services.operations.game_query import (
+    GAME_UNAVAILABLE,
+    MAINTENANCE,
+    maintenance_active,
+)
 from ironsbot.services.operations.headless_errors import (
     DisconnectedError,
     NotLoggedInError,
@@ -345,20 +350,36 @@ class PlayerLineupQueryServices:
             PlayerRequestPausedError,
             PlayerRequestReconnectError,
         ) as error:
+            if not isinstance(error, PlayerRequestBusyError) and maintenance_active(
+                self.headless
+            ):
+                return PlayerLineupQueryResult(
+                    error=MAINTENANCE, cache_fallback_allowed=True
+                )
             return PlayerLineupQueryResult(
                 error=player_request_protection_message(error)
             )
-        except TimeoutError:
+        except SocketRecvError as error:
             return PlayerLineupQueryResult(
-                error=f"❌ 阵容查询超时：米米号 {player_id}。请稍后再试。",
-                cache_fallback_allowed=True,
+                error=format_player_query_error(player_id, error, self.error_message)
             )
-        except (SocketRecvError, NotLoggedInError, DisconnectedError) as error:
-            return PlayerLineupQueryResult(
-                error=format_player_query_error(player_id, error, self.error_message),
-                cache_fallback_allowed=not isinstance(error, SocketRecvError),
-            )
-        except ConnectionError:
+        except GAME_UNAVAILABLE as error:
+            if maintenance_active(self.headless):
+                return PlayerLineupQueryResult(
+                    error=MAINTENANCE, cache_fallback_allowed=True
+                )
+            if isinstance(error, TimeoutError):
+                return PlayerLineupQueryResult(
+                    error=f"❌ 阵容查询超时：米米号 {player_id}。请稍后再试。",
+                    cache_fallback_allowed=True,
+                )
+            if isinstance(error, (NotLoggedInError, DisconnectedError)):
+                return PlayerLineupQueryResult(
+                    error=format_player_query_error(
+                        player_id, error, self.error_message
+                    ),
+                    cache_fallback_allowed=True,
+                )
             return PlayerLineupQueryResult(
                 error=(
                     f"❌ 米米号 {player_id} 暂时查不了："

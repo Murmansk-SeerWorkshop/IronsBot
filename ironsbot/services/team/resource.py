@@ -12,6 +12,11 @@ from ironsbot.core.commands import command_text_matches
 from ironsbot.core.outbound import MentionPart, OutboundMessage, TextPart
 from ironsbot.core.platform import Platform
 from ironsbot.core.time import scheduled_clock_time
+from ironsbot.services.operations.game_query import (
+    GAME_UNAVAILABLE,
+    MAINTENANCE,
+    maintenance_active,
+)
 from ironsbot.services.operations.headless_errors import (
     DisconnectedError,
     NotLoggedInError,
@@ -419,10 +424,14 @@ class TeamResourceService:
                 self._fetch(team_id),
                 timeout=self._config.query_timeout_seconds,
             )
-        except (NotLoggedInError, DisconnectedError) as error:
-            logger.warning("team resource query unavailable for %s: %s", team_id, error)
-            raise TeamResourceQueryError.unavailable(team_id) from error
-        except TimeoutError as error:
+        except GAME_UNAVAILABLE as error:
+            if maintenance_active(self._headless):
+                raise TeamResourceQueryError(MAINTENANCE) from error
+            if not isinstance(error, TimeoutError):
+                logger.warning(
+                    "team resource query unavailable for %s: %s", team_id, error
+                )
+                raise TeamResourceQueryError.unavailable(team_id) from error
             logger.warning("team resource query timed out for %s", team_id)
             raise TeamResourceQueryError.timeout(team_id) from error
         except Exception as error:

@@ -4,6 +4,7 @@ import json
 import logging
 import random
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import NamedTuple, overload
 
@@ -62,6 +63,7 @@ from ironsbot.services.seer.rank_models import RankEntry
 
 logger = logging.getLogger(__name__)
 _STABILITY_READS = {COMMAND_ID.GET_USER_INFO, COMMAND_ID.GET_MORE_USER_INFO}
+_MAINTENANCE_RETRY_CAP = 30.0
 
 
 class Address(NamedTuple):
@@ -109,6 +111,7 @@ class SeerGame:
         request_interval_seconds: float = 0.0,
         state_notifier: HeadlessStateNotifier | None = None,
         maintenance_notifier: HeadlessMaintenanceNotifier | None = None,
+        maintenance_active: Callable[[], bool] | None = None,
         game_login_notifier: HeadlessGameLoginNotifier | None = None,
         game_stable_notifier: HeadlessGameStableNotifier | None = None,
         operations: HeadlessOperationTracker,
@@ -134,9 +137,11 @@ class SeerGame:
         self._login_server_url: str = login_server_url
         self._state_notifier = state_notifier
         self._maintenance_notifier = maintenance_notifier
+        self._maintenance_active = maintenance_active
         self._game_login_notifier = game_login_notifier
         self._game_stable_notifier = game_stable_notifier
         self._stability_login: tuple[datetime, float] | None = None
+        self._probe: asyncio.Task[None] | None = None
         self._login_diagnostics = LoginDiagnostics()
         self.operations = operations
         self._spawn = spawn
@@ -232,7 +237,7 @@ class SeerGame:
                 return
 
             self._shutdown_requested = False
-            self._stability_login = None
+            self._stop_probe()
             diagnostics = self._login_diagnostics
             diagnostics.attempt += 1
             try:
@@ -344,6 +349,12 @@ class SeerGame:
             logged_at = datetime.now(UTC)
             if self._game_stable_notifier is not None:
                 self._stability_login = (logged_at, time.monotonic())
+                probe = self._probe_login(self._stability_login)
+                try:
+                    self._probe = self._spawn(probe, name="headless-login-probe")
+                except Exception:
+                    probe.close()
+                    logger.exception("headless login probe scheduling failed")
             if self._game_login_notifier is not None:
                 coroutine = self._notify_game_login(logged_at)
                 try:
@@ -359,6 +370,28 @@ class SeerGame:
             await self._game_login_notifier(confirmed_at)
         except Exception:
             logger.exception("headless game login observer failed")
+
+    def _stop_probe(self) -> None:
+        self._stability_login = None
+        if self._probe is not None and not self._probe.done():
+            self._probe.cancel()
+        self._probe = None
+
+    async def _probe_login(self, state: tuple[datetime, float]) -> None:
+        await asyncio.sleep(RECOVERY_STABLE.total_seconds())
+        if (
+            self._stability_login is not state
+            or not self.is_logged_in
+            or time.monotonic() - state[1] < RECOVERY_STABLE.total_seconds()
+        ):
+            return
+        try:
+            with self.operations.track(
+                "登录稳定确认", source="无头登录", background=True
+            ):
+                await self.get_user_info(self.user_id)
+        except Exception as exc:
+            logger.warning("Headless login probe failed: %s", type(exc).__name__)
 
     def _observe_stable_reply(self) -> None:
         state = self._stability_login
@@ -415,6 +448,7 @@ class SeerGame:
 
     def logout(self) -> None:
         self._shutdown_requested = True
+        self._stop_probe()
         self._stop_reconnect()
         if self._impl is not None:
             self._impl.disconnect()
@@ -423,7 +457,18 @@ class SeerGame:
     async def _handle_disconnect(self) -> None:
         """连接断开回调，由传输层触发。"""
         self._is_logged_in = False
+        self._stop_probe()
         if self._shutdown_requested:
+            return
+        if self._maintenance_active and self._maintenance_active():
+            logger.info(
+                "Expected maintenance disconnect: worker_ref=%s", self._worker_ref
+            )
+            await self._notify_state(
+                connected=False, reason="停服维护", source="无头连接"
+            )
+            if not self._shutdown_requested:
+                self.schedule_reconnect()
             return
         operation = self.operations.format_recent()
         semantic = self.operations.format_recent_semantic()
@@ -503,6 +548,8 @@ class SeerGame:
         attempt = 0
         while infinite or attempt < self._reconnect_retries:
             attempt += 1
+            if self._maintenance_active and self._maintenance_active():
+                delay = min(delay, _MAINTENANCE_RETRY_CAP, self._reconnect_delay_max)
             retries_label = "∞" if infinite else str(self._reconnect_retries)
             logger.info(
                 "headless reconnect scheduled: worker_ref=%s delay=%.1fs attempt=%s/%s",

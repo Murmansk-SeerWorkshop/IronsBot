@@ -115,6 +115,7 @@ def build_operations_components(  # noqa: PLR0913 - application composition boun
         if settings.seer.player.request_protection.enabled
         else 0.0
     )
+    notice_source = HttpServerNoticeSource(http_clients.origin)
     headless = HeadlessService(
         [
             ClientManager(task_owner.create, operations=headless_operations)
@@ -123,6 +124,7 @@ def build_operations_components(  # noqa: PLR0913 - application composition boun
         settings.operations.headless,
         settings.operations.headless_notice,
         admin_notices,
+        notice_source=notice_source,
         accounts=settings.headless_accounts,
         request_interval_seconds=request_interval_seconds,
         spawn=task_owner.create,
@@ -157,7 +159,7 @@ def build_operations_components(  # noqa: PLR0913 - application composition boun
         headless_sessions=headless_sessions,
         server_status=ServerStatusService(
             headless,
-            HttpServerNoticeSource(http_clients.origin),
+            notice_source,
             dedicated_sessions=headless_sessions,
             external_references=SeerInfoReferences(settings.seer.external_references),
         ),

@@ -8,18 +8,25 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import timezone
 from enum import Enum
-from typing import TYPE_CHECKING, Literal, Protocol, cast
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from ironsbot.core import time
 from ironsbot.core.outbound import BinaryImagePart, OutboundMessage
-from ironsbot.services.operations.headless_errors import (
-    ClientNotInitializedError,
-    DisconnectedError,
-    NotLoggedInError,
+from ironsbot.services.operations.game_query import (
+    GAME_UNAVAILABLE,
+    MAINTENANCE,
+    maintenance_active,
 )
 from ironsbot.services.seer.data import DataUnavailableError
 from ironsbot.services.seer.images import ImageSourceError
 from ironsbot.services.seer.new_content import NewContentIndexUnavailableError
+from ironsbot.services.seer.peak_game import (
+    PeakGame as PeakGame,  # noqa: PLC0414
+)
+from ironsbot.services.seer.peak_game import (
+    PeakItemData as PeakItemData,  # noqa: PLC0414
+)
+from ironsbot.services.seer.peak_game import peak_game
 from ironsbot.services.seer.peak_modes import (
     PEAK_PET_KEY_MAP as PEAK_PET_KEY_MAP,  # noqa: PLC0414
 )
@@ -47,21 +54,6 @@ if TYPE_CHECKING:
         NewContentCategory,
         NewContentSnapshot,
     )
-    from ironsbot.services.seer.rank_models import RankEntry
-
-
-@dataclass(slots=True)
-class PeakItemData:
-    id: int
-    count: int
-    win: int
-    ban_count: int | None = None
-
-    @property
-    def win_rate(self) -> float:
-        if self.count == 0:
-            return 0
-        return round(self.win / self.count * 100, 2)
 
 
 @dataclass(frozen=True, slots=True)
@@ -251,34 +243,6 @@ def peak_pet_period(
         end_time=times.end_time,
         sub_key=datetime_to_sub_key(times.start_time) + offset,
     )
-
-
-class PeakGame(Protocol):
-    async def get_cost_mode_vote(
-        self, adjust_type: int, sub_key: int, pet_count: int
-    ) -> list[RankEntry]: ...
-
-    async def get_limit_pool_vote(self, sub_key: int) -> list[RankEntry]: ...
-
-    async def get_semi_limit_pool_vote(self, sub_key: int) -> list[RankEntry]: ...
-
-    async def get_peak_suit_rank(
-        self,
-        sub_key: int,
-        peak_type: PeakType,
-    ) -> list[PeakItemData]: ...
-
-    async def get_peak_title_rank(
-        self,
-        sub_key: int,
-        peak_type: PeakType,
-    ) -> list[PeakItemData]: ...
-
-    async def get_peak_pet_rank(
-        self,
-        sub_key: int,
-        peak_type: PeakType,
-    ) -> tuple[list[PeakItemData], list[RankEntry]]: ...
 
 
 LIMIT_POOL_VOTE_COUNT = 2
@@ -605,7 +569,7 @@ class PeakQueryService:
             master,
         )
 
-    async def vote(
+    async def vote(  # noqa: C901 - preserve transport errors outside maintenance
         self,
         progress: ProgressReporter,
         *,
@@ -628,14 +592,19 @@ class PeakQueryService:
                 end_time = normalize_peak_vote_time(vote.end_time)
                 if not start_time <= now <= end_time:
                     continue
-                if vote.count == LIMIT_POOL_VOTE_COUNT:
-                    title = "限制级"
-                    rank = await game.get_limit_pool_vote(vote.subkey)
-                elif vote.count == SEMI_LIMIT_POOL_VOTE_COUNT:
-                    title = "准限制级"
-                    rank = await game.get_semi_limit_pool_vote(vote.subkey)
-                else:
-                    continue
+                try:
+                    if vote.count == LIMIT_POOL_VOTE_COUNT:
+                        title = "限制级"
+                        rank = await game.get_limit_pool_vote(vote.subkey)
+                    elif vote.count == SEMI_LIMIT_POOL_VOTE_COUNT:
+                        title = "准限制级"
+                        rank = await game.get_semi_limit_pool_vote(vote.subkey)
+                    else:
+                        continue
+                except GAME_UNAVAILABLE:
+                    if maintenance_active(self._headless):
+                        return PeakQueryResult(message=MAINTENANCE, failed=True)
+                    raise
                 period = (
                     f"{start_time.month}月{start_time.day}日{start_time.hour}点"
                     f" - {end_time.month}月{end_time.day}日{end_time.hour}点"
@@ -666,6 +635,9 @@ class PeakQueryService:
                 time.now(tz=time.TZ_CN).strftime("%Y-%m-%d %H:%M"),
             )
 
+    def _game(self) -> tuple[PeakGame | None, str]:
+        return peak_game(self._headless)
+
     async def _master_vote(self, progress: ProgressReporter) -> PeakQueryResult:
         from ironsbot.services.seer.peak_master_vote import query_master_vote
 
@@ -692,18 +664,23 @@ class PeakQueryService:
             return PeakQueryResult(
                 message="❌找不到赛季数据（这是一个bug，请反馈给开发者）。"
             )
-        if kind == "套装":
-            rank_data = await game.get_peak_suit_rank(
-                period.sub_key,
-                peak_type,
-            )
-            item_kind: Literal["suit", "title"] = "suit"
-        else:
-            rank_data = await game.get_peak_title_rank(
-                period.sub_key,
-                peak_type,
-            )
-            item_kind = "title"
+        try:
+            if kind == "套装":
+                rank_data = await game.get_peak_suit_rank(
+                    period.sub_key,
+                    peak_type,
+                )
+                item_kind: Literal["suit", "title"] = "suit"
+            else:
+                rank_data = await game.get_peak_title_rank(
+                    period.sub_key,
+                    peak_type,
+                )
+                item_kind = "title"
+        except GAME_UNAVAILABLE:
+            if maintenance_active(self._headless):
+                return PeakQueryResult(message=MAINTENANCE, failed=True)
+            raise
         if not rank_data:
             return PeakQueryResult(message=f"❌找不到{kind}榜数据。")
         names = self._repository.item_names(item_kind, {item.id for item in rank_data})
@@ -744,10 +721,15 @@ class PeakQueryService:
                         else "❌找不到赛季数据（这是一个bug，请反馈给开发者）。"
                     )
                 )
-            pick_rank, ban_rank = await game.get_peak_pet_rank(
-                period.sub_key,
-                peak_type,
-            )
+            try:
+                pick_rank, ban_rank = await game.get_peak_pet_rank(
+                    period.sub_key,
+                    peak_type,
+                )
+            except GAME_UNAVAILABLE:
+                if maintenance_active(self._headless):
+                    return PeakQueryResult(message=MAINTENANCE, failed=True)
+                raise
             observed_at = time.now(tz=time.TZ_CN).strftime("%Y-%m-%d %H:%M:%S")
             pick_rank = pick_rank[:20]
             ban_rank = ban_rank[:20]
@@ -786,13 +768,3 @@ class PeakQueryService:
             return await _render_peak_result(
                 rendering.pet(render_input), f"{name}精灵{period.category}榜"
             )
-
-    def _game(self) -> tuple[PeakGame | None, str]:
-        try:
-            return cast("PeakGame", self._headless.get_game()), ""
-        except ClientNotInitializedError:
-            return None, "❌ 无头客户端尚未初始化，无法使用此命令"
-        except NotLoggedInError:
-            return None, "❌ 无头客户端尚未登录，无法使用此命令"
-        except DisconnectedError:
-            return None, "❌ 无头客户端连接已断开，正在尝试重连，请稍后再试"

@@ -68,6 +68,7 @@ class ClientManager:
                 request_interval_seconds=request.request_interval_seconds,
                 state_notifier=request.state_notifier,
                 maintenance_notifier=request.maintenance_notifier,
+                maintenance_active=request.maintenance_active,
                 game_login_notifier=request.game_login_notifier,
                 game_stable_notifier=request.game_stable_notifier,
                 operations=self._operations,

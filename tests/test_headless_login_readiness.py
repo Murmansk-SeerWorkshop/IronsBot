@@ -16,7 +16,7 @@ from ironsbot.services.operations.headless_activity import HeadlessOperationTrac
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "outcome", ["stable", "connect_failure", "read_timeout", "replaced"]
+    "outcome", ["stable", "connect_failure", "read_timeout", "replaced", "probe"]
 )
 async def test_login_uses_connection_not_stale_maintenance_notice(  # noqa: C901, PLR0915 - two-stage login and read replay
     monkeypatch: pytest.MonkeyPatch, outcome: str
@@ -43,7 +43,12 @@ async def test_login_uses_connection_not_stale_maintenance_notice(  # noqa: C901
         return Address("example.invalid", 1234)
 
     async def no_sleep(_seconds: float) -> None:
-        return
+        nonlocal elapsed
+        if (
+            outcome == "probe"
+            and _seconds == game_module.RECOVERY_STABLE.total_seconds()
+        ):
+            elapsed = _seconds
 
     class Connection:
         def __init__(self, *_args: object, **_kwargs: object) -> None:
@@ -115,6 +120,12 @@ async def test_login_uses_connection_not_stale_maintenance_notice(  # noqa: C901
         await asyncio.gather(*tuple(owner.tasks))
         await game.login()
         assert len(confirmed) == 1 and confirmed[0].utcoffset() is not None
+        if outcome == "probe":
+            await asyncio.gather(*tuple(owner.tasks))
+            assert stable == confirmed
+            assert commands.count(COMMAND_ID.GET_USER_INFO) == 1
+            game.logout()
+            return
         elapsed = 5.0
         if outcome == "read_timeout":
             timeout_read = True
@@ -160,3 +171,43 @@ async def test_login_uses_connection_not_stale_maintenance_notice(  # noqa: C901
     if outcome == "connect_failure":
         assert not confirmed
     assert announcement_requests == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("maintenance", "maximum", "expected"),
+    [
+        (True, 120, [5, 10, 20, 30, 30, 30]),
+        (False, 120, [5, 10, 20, 40, 80, 120]),
+        (True, 15, [5, 10, 15, 15, 15, 15]),
+    ],
+)
+async def test_reconnect_cap(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    maintenance: bool,
+    maximum: int,
+    expected: list[int],
+) -> None:
+    delays: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        delays.append(seconds)
+
+    async def fail() -> None:
+        raise ConnectionError
+
+    game = SeerGame(
+        123456,
+        "test-only",
+        login_server_url="https://example.invalid",
+        operations=HeadlessOperationTracker(),
+        spawn=TaskOwner().create,
+        maintenance_active=lambda: maintenance,
+        reconnect_retries=len(expected),
+        reconnect_delay_max=maximum,
+    )
+    monkeypatch.setattr(game_module.asyncio, "sleep", sleep)
+    monkeypatch.setattr(game, "login", fail)
+    await game._auto_reconnect()
+    assert delays == expected

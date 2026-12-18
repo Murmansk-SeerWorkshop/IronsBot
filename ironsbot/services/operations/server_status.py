@@ -23,7 +23,8 @@ if TYPE_CHECKING:
     from ironsbot.services.operations.headless_session import HeadlessSessionFactory
 
 LOCAL_TZ = ZoneInfo("Asia/Shanghai")
-DEFAULT_UPDATE_WEEKDAY = 4
+DECEMBER = 12
+JANUARY = 1
 DEFAULT_START_TIME = time(hour=10)
 DEFAULT_END_TIME = time(hour=15)
 MAINTENANCE_RANGE_PATTERN = re.compile(
@@ -55,7 +56,7 @@ class _HeadlessStatus:
 
 
 @dataclass(frozen=True, slots=True)
-class _MaintenanceWindow:
+class MaintenanceWindow:
     start: datetime
     end: datetime
 
@@ -255,7 +256,7 @@ def _build_fetch_failed_reply(
 
 
 def _build_notice_summary(notice_text: str, now: datetime) -> str:
-    window = _parse_maintenance_window(notice_text, now)
+    window = parse_maintenance_window(notice_text, now)
     if window is None:
         return f"检测到维护公告：{_short_notice_text(notice_text)}"
     if now < window.start:
@@ -271,16 +272,21 @@ def _build_notice_summary(notice_text: str, now: datetime) -> str:
     )
 
 
-def _parse_maintenance_window(
+def parse_maintenance_window(
     text: str,
     now: datetime,
-) -> _MaintenanceWindow | None:
+) -> MaintenanceWindow | None:
     match = MAINTENANCE_RANGE_PATTERN.search(text)
     if match is None:
         return None
     year = _int_group(match, "year", now.year)
     month = _int_group(match, "month", now.month)
     day = _int_group(match, "day", now.day)
+    if not match.group("year"):
+        if month == DECEMBER and now.month == JANUARY:
+            year -= 1
+        elif month == JANUARY and now.month == DECEMBER:
+            year += 1
     start = _safe_datetime(
         year,
         month,
@@ -289,13 +295,15 @@ def _parse_maintenance_window(
         _minute_group(match, "start_minute", "start_minute_cn"),
     )
     end = _safe_datetime(
-        year,
+        year + int(_int_group(match, "end_month", month) < month),
         _int_group(match, "end_month", month),
         _int_group(match, "end_day", day),
         _int_group(match, "end_hour", DEFAULT_END_TIME.hour),
         _minute_group(match, "end_minute", "end_minute_cn"),
     )
-    return None if start is None or end is None else _MaintenanceWindow(start, end)
+    if start is None or end is None or end <= start:
+        return None
+    return MaintenanceWindow(start, end)
 
 
 def _safe_datetime(
