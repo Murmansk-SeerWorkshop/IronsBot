@@ -7,9 +7,12 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from argparse import ArgumentParser
+from contextlib import chdir
 from datetime import datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -25,11 +28,22 @@ if str(ROOT) not in sys.path:
 
 
 def _command_ids() -> tuple[str, ...]:
-    os.environ.setdefault("APP_CONFIG_PATH", str(ROOT / "config.example.toml"))
-    from ironsbot.app.bootstrap import bootstrap
+    previous = {key: os.environ.get(key) for key in ("APP_CONFIG_PATH", "TZ")}
+    with TemporaryDirectory() as directory, chdir(directory):
+        os.environ["APP_CONFIG_PATH"] = str(ROOT / "config.example.toml")
+        try:
+            from ironsbot.app.bootstrap import bootstrap
 
-    application = bootstrap()
-    return tuple(sorted(application.resources.commands.command_ids))
+            application = bootstrap()
+            return tuple(sorted(application.resources.commands.command_ids))
+        finally:
+            for key, value in previous.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+            if (tzset := getattr(time, "tzset", None)) is not None:
+                tzset()
 
 
 def _reviewed_introductions(path: Path) -> dict[str, str]:
