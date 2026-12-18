@@ -218,6 +218,14 @@ async def test_deployment_commit_rollback_and_cleanup(  # noqa: C901, PLR0915 - 
         return httpx.Response(201, json={"Id": "new"})
 
     def inspect_response(path: str) -> httpx.Response:
+        nonlocal hidden_after_conflict
+        if (
+            failure == "late"
+            and path == "/containers/ironsbot/json"
+            and hidden_after_conflict
+        ):
+            hidden_after_conflict = False
+            return httpx.Response(404)
         late = (
             failure == "late" and calls.count(("POST", "/containers/old/rename")) == 1
         )
@@ -229,8 +237,10 @@ async def test_deployment_commit_rollback_and_cleanup(  # noqa: C901, PLR0915 - 
             return httpx.Response(404)
         return httpx.Response(200, json=active)
 
+    hidden_after_conflict = False
+
     def handle(request: httpx.Request) -> httpx.Response:  # noqa: PLR0911 - fake Docker endpoints
-        nonlocal active
+        nonlocal active, hidden_after_conflict
         path = request.url.path
         calls.append((request.method, path))
         if request.method == "GET":
@@ -260,6 +270,7 @@ async def test_deployment_commit_rollback_and_cleanup(  # noqa: C901, PLR0915 - 
             and ("POST", "/containers/create") in calls
             and ("DELETE", "/containers/new") not in calls
         ):
+            hidden_after_conflict = True
             return httpx.Response(409)
         if path == "/containers/old/start":
             assert config.read_text(encoding="utf-8") == "old config"
