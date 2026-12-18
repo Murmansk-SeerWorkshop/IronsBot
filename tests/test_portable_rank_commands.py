@@ -118,11 +118,11 @@ class _RankAdminService:
         *,
         actor: ActorRef,
         progress: object,
-    ) -> str:
+    ) -> RankListPreparedReply:
         self.refresh_events.append(f"page-prepare:{actor.id}:{command.rank_key}")
         await cast("Callable[[str], Awaitable[None]]", progress)("page refreshing")
         self.refresh_events.append("page-execute")
-        return "page refreshed"
+        return RankListPreparedReply("page refreshed", request_succeeded=not self.empty)
 
     async def prepare_cache_batch(
         self,
@@ -739,6 +739,9 @@ async def test_portable_rank_page_maintenance_uses_deferred_reply(
     assert _text(reply.message) != progress_text
     assert reply.follow_up is None
     assert service.refresh_events == list(events)
+    service.empty = True
+    failed = cast("PortableReply", await operation(text, _context(text)))
+    assert not failed.message.request_succeeded
 
 
 @pytest.mark.asyncio

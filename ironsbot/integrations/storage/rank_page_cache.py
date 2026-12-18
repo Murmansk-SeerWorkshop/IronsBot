@@ -648,6 +648,8 @@ class SqliteRankPageCache:
             _LOGGER.warning("failed to write Seer rank page cache: %s", error)
             return RankPageWrite.FAILED
         # The connection context commits on exit, including deferred failures.
+        if actual_count != len(items):
+            return RankPageWrite.PARTIAL
         return RankPageWrite.SAVED
 
     def save_miss(

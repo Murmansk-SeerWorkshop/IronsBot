@@ -131,6 +131,7 @@ class RankPageWrite(StrEnum):
     FAILED = "failed"
     SUPERSEDED = "superseded"
     INVALID = "invalid"
+    PARTIAL = "partial"
     UNCONFIRMED = "unconfirmed"
 
     @property
@@ -141,6 +142,7 @@ class RankPageWrite(StrEnum):
             RankPageWrite.FAILED: "榜单页缓存写入失败",
             RankPageWrite.SUPERSEDED: "已有更新观测，本次未写入",
             RankPageWrite.INVALID: "观测时间无效，本次未写入",
+            RankPageWrite.PARTIAL: "部分榜单记录未写入",
             RankPageWrite.UNCONFIRMED: "未确认榜单页缓存写入",
         }[self]
 

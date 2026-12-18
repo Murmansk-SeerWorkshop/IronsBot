@@ -384,6 +384,8 @@ def _cache_rank(tmp_path: Path, mode: str, *, count: int = 2) -> RankService:
         allow_stale=True,
     )
     rows = [RankEntry(i + 1, f"玩家{i}", 100 - i) for i in range(count)]
+    if mode == "partial":
+        rows[-1] = RankEntry(0, "invalid", 99)
 
     async def fetch(
         _game: Any, *, start: int, end: int, **_kwargs: Any
@@ -413,6 +415,7 @@ def _cache_game() -> Any:
         ("saved", RankPageWrite.SAVED, "写入榜单页缓存：2 条"),
         ("disabled", RankPageWrite.DISABLED, "榜单页缓存已禁用"),
         ("failed", RankPageWrite.FAILED, "榜单页缓存写入失败"),
+        ("partial", RankPageWrite.PARTIAL, "部分榜单记录未写入"),
     ],
 )
 async def test_batch_requires_commit_but_public_results_survive(
@@ -453,10 +456,12 @@ async def test_batch_requires_commit_but_public_results_survive(
         start_rank=1,
         count=2,
     )
-    assert [item.id for item in result.items] == [1, 2]
+    assert [item.id for item in result.items] == (
+        [1, 0] if mode == "partial" else [1, 2]
+    )
     assert result.page_writes == {(0, 1): expected}
     summaries = rank.cache.summary(key=spec.key, sub_key=spec.sub_key)
-    assert bool(summaries) is (expected is RankPageWrite.SAVED)
+    assert bool(summaries) is (expected in {RankPageWrite.SAVED, RankPageWrite.PARTIAL})
 
 
 @pytest.mark.asyncio
@@ -470,6 +475,7 @@ async def test_batch_requires_commit_but_public_results_survive(
         ("disabled", 2, "榜单页缓存已禁用"),
         ("failed", 2, "榜单页缓存写入失败"),
         ("failed", 1, "页面不完整"),
+        ("partial", 2, "部分榜单记录未写入"),
     ],
 )
 async def test_refresh_only_counts_complete_committed_pages(

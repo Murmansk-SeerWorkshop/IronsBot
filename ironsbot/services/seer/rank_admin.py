@@ -217,7 +217,7 @@ class RankAdminService:
         *,
         actor: ActorRef,
         progress: ProgressReporter,
-    ) -> str:
+    ) -> RankListPreparedReply:
         await progress(build_rank_page_refresh_start_message(command))
         rank_keys = None if command.rank_key is None else [command.rank_key]
         result = await self._page_refresh.refresh(
@@ -225,7 +225,10 @@ class RankAdminService:
             rank_keys,
             actor=actor,
         )
-        return build_rank_page_refresh_result_message(result)
+        return RankListPreparedReply(
+            build_rank_page_refresh_result_message(result),
+            request_succeeded=result.success == result.total,
+        )
 
     def cache_status(self, conversation: ConversationRef | None) -> str:
         policy = self._policy
