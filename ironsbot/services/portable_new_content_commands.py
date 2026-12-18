@@ -310,7 +310,7 @@ class _PortableNewContentOperations:
         elif isinstance(detail, AutocardEntry):
             reply = await self.resources.autocard_media.outbound(
                 detail,
-                include_additional_images=False,
+                include_additional_images=item.grouped_card,
             )
         elif isinstance(detail, str) and detail:
             reply = OutboundMessage.from_text(detail)

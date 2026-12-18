@@ -590,6 +590,7 @@ peak_pet_rank = true
 [seer.new_content]
 expanded_categories = []
 auto_expand_max_items = 5
+group_awakened_cards = true
 
 [seer.player_account_aliases]
 
