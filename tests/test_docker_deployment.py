@@ -175,12 +175,47 @@ async def test_cleanup_is_scoped_reference_safe_and_multitag_idempotent() -> Non
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "failure",
-    [None, "target", "rollback", "cleanup", "absent", "lost", "late", "foreign"],
+    [
+        None,
+        "target",
+        "rollback",
+        "cleanup",
+        "absent",
+        "lost",
+        "late",
+        "foreign",
+        "commit",
+        "rollback_disk_full",
+        "retry",
+    ],
 )
 @pytest.mark.parametrize("with_configuration", [False, True])
 async def test_deployment_commit_rollback_and_cleanup(  # noqa: C901, PLR0915 - transaction fault matrix
-    tmp_path: Path, failure: str | None, *, with_configuration: bool
+    tmp_path: Path,
+    failure: str | None,
+    monkeypatch: MonkeyPatch,
+    *,
+    with_configuration: bool,
 ) -> None:
+    from ironsbot.integrations.docker import deployment
+
+    failed = False
+
+    def persist(path: Path, record: dict[str, Any]) -> None:
+        nonlocal failed
+        if failure == "rollback_disk_full" and record["phase"] in {
+            "rolling_back",
+            "rolled_back",
+        }:
+            raise OSError
+        if record["phase"] == "succeeded" and (
+            failure == "commit" or (failure == "retry" and not failed)
+        ):
+            failed = True
+            raise OSError
+        write_record(path, record)
+
+    monkeypatch.setattr(deployment, "write_record", persist)
     calls: list[tuple[str, str]] = []
     validations: list[str] = []
     active = container()
@@ -208,6 +243,7 @@ async def test_deployment_commit_rollback_and_cleanup(  # noqa: C901, PLR0915 - 
         assert body["Env"] == ["SECRET=fictional"]
         assert body["HostConfig"] == old["HostConfig"]
         active = container("new", "sha256:new")
+        active["Config"]["Labels"] = body["Labels"]
         if failure in {"absent", "lost", "late", "foreign"}:
             active["Name"] = "/ironsbot"
             active["Config"]["Labels"] = (
@@ -295,7 +331,10 @@ async def test_deployment_commit_rollback_and_cleanup(  # noqa: C901, PLR0915 - 
                 "new config" if image == "sha256:new" else "old config"
             )
         assert ("DELETE", "/containers/old") not in calls
-        if failure in {"target", "rollback"} and image == "sha256:new":
+        if (
+            failure in {"target", "rollback", "rollback_disk_full"}
+            and image == "sha256:new"
+        ):
             raise DeploymentError
         if failure == "rollback" and image == "sha256:old":
             raise DeploymentError
@@ -304,6 +343,69 @@ async def test_deployment_commit_rollback_and_cleanup(  # noqa: C901, PLR0915 - 
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(handle), base_url="http://docker"
     ) as client:
+        if failure == "rollback_disk_full":
+            assert not await deploy(
+                client,
+                name="ironsbot",
+                image=REPO,
+                record_path=record_path,
+                validate=validate,
+                configuration=handoff,
+                database=database_handoff,
+            )
+            assert json.loads(record_path.read_text())["phase"] == "verifying"
+            monkeypatch.setattr(deployment, "write_record", write_record)
+            assert not await deploy(
+                client,
+                name="ironsbot",
+                image=REPO,
+                record_path=record_path,
+                validate=validate,
+            )
+            assert json.loads(record_path.read_text())["phase"] == "rolled_back"
+            assert validations == ["sha256:new", "sha256:old", "sha256:old"]
+            assert calls.count(("POST", "/containers/create")) == 1
+            return
+        if failure == "commit":
+            with pytest.raises(DeploymentError, match="verified but not committed"):
+                await deploy(
+                    client,
+                    name="ironsbot",
+                    image=REPO,
+                    record_path=record_path,
+                    validate=validate,
+                    configuration=handoff,
+                    database=database_handoff,
+                )
+            assert json.loads(record_path.read_text())["phase"] == "verifying"
+            assert active["Id"] == "new"
+            assert ("DELETE", "/containers/old") not in calls
+            if handoff and database_handoff:
+                assert handoff.backup.exists() and database_handoff.snapshot.exists()
+            monkeypatch.setattr(deployment, "write_record", write_record)
+            labels = active["Config"].pop("Labels")
+            with pytest.raises(DeploymentError, match="requires recovery"):
+                await deploy(
+                    client,
+                    name="ironsbot",
+                    image=REPO,
+                    record_path=record_path,
+                    validate=validate,
+                )
+            assert json.loads(record_path.read_text())["phase"] == "verifying"
+            active["Config"]["Labels"] = labels
+            assert await deploy(
+                client,
+                name="ironsbot",
+                image=REPO,
+                record_path=record_path,
+                validate=validate,
+            )
+            assert validations == ["sha256:new", "sha256:new"]
+            assert calls.count(("POST", "/containers/create")) == 1
+            assert json.loads(record_path.read_text())["phase"] == "succeeded"
+            assert "fictional" not in record_path.read_text()
+            return
         if failure in {"rollback", "foreign"}:
             with pytest.raises(DeploymentError, match="rollback"):
                 await deploy(
