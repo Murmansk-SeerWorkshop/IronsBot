@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from contextlib import nullcontext
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -22,6 +23,7 @@ from ironsbot.integrations.storage.player_query_limits import (
     SqlitePlayerQueryLimitStore,
 )
 from ironsbot.integrations.storage.rank_page_cache import SqliteRankPageCache
+from ironsbot.integrations.storage.sqlite import SqliteMigrationError
 from ironsbot.services.identity_link_store import (
     CrossPlatformIdentityLink,
     OfficialIdentity,
@@ -95,6 +97,52 @@ def _quota(
         SqlitePlayerQueryLimitStore(tmp_path / "limits.sqlite"),
         now=lambda: NOW,
     )
+
+
+@pytest.mark.parametrize(
+    "actor", [ACTOR, ActorRef(Platform.QQ_OFFICIAL, "openid", account_id="app")]
+)
+@pytest.mark.parametrize("collision", [False, True])
+def test_other_scope_upgrade_preserves_usage_or_stops_on_collision(
+    tmp_path: Path, actor: ActorRef, *, collision: bool
+) -> None:
+    path = tmp_path / "limits.sqlite"
+    store = SqlitePlayerQueryLimitStore(path)
+    args: dict[str, Any] = {
+        "local_date": NOW.date(),
+        "actor": actor,
+        "scope": "bound_other",
+        "player_id": OTHER_PLAYER_ID,
+        "action_key": "profile",
+        "limit": 1,
+    }
+    assert store.consume(**args).allowed
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE player_query_usage SET scope='other_target_action'")
+        if collision:
+            db.execute("""INSERT INTO player_query_usage
+                SELECT local_date, principal_kind, principal_id, 'bound_other',
+                       player_id, action_key, usage_count, updated_at
+                FROM player_query_usage""")
+        db.execute(
+            "UPDATE ironsbot_schema_migrations SET version=3 "
+            "WHERE namespace='player_query_limits'"
+        )
+    db.close()
+    upgraded = SqlitePlayerQueryLimitStore(path)
+    if collision:
+        with pytest.raises(SqliteMigrationError, match="scope conflict"):
+            upgraded.status(**args)
+        with sqlite3.connect(path) as db:
+            assert sorted(db.execute("SELECT scope FROM player_query_usage")) == [
+                ("bound_other",),
+                ("other_target_action",),
+            ]
+        db.close()
+    else:
+        assert not upgraded.status(**args).allowed
+        assert not upgraded.consume(**args).allowed
+        assert upgraded.status(**(args | {"action_key": "other"})).allowed
 
 
 def test_unbound_daily_quota_is_recorded_only_when_consumed(tmp_path: Path) -> None:
