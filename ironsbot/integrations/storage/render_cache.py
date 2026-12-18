@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 from ironsbot.services.seer.render_cache import RenderCacheEntry
 
-from .verified_file_cache import VerifiedFileCache
+from .verified_file_cache import CacheWriterBusyError, VerifiedFileCache
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -27,6 +27,10 @@ def _put_render_image(cache: VerifiedFileCache, key: str, data: bytes) -> None:
     started = monotonic()
     try:
         cache.put(key, data)
+    except CacheWriterBusyError:
+        logger.warning(
+            "Render cache writer busy; skipped disk write for completed image"
+        )
     except OSError as error:
         logger.warning(
             "Render cache write failed: error_type=%s elapsed_ms=%.1f",

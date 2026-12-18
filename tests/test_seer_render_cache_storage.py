@@ -1,4 +1,6 @@
+import multiprocessing
 import os
+from multiprocessing.synchronize import Event
 from pathlib import Path
 
 import pytest
@@ -7,7 +9,10 @@ from ironsbot.integrations.storage.render_cache import (
     UNKNOWN_RENDER_CACHE_VERSION,
     FileRenderCache,
 )
-from ironsbot.integrations.storage.verified_file_cache import VerifiedFileCache
+from ironsbot.integrations.storage.verified_file_cache import (
+    CacheWriterBusyError,
+    VerifiedFileCache,
+)
 
 
 def _test_cache(
@@ -102,6 +107,100 @@ def test_render_cache_skips_categories_without_complete_manifest_scope(
 
     assert cache.entry("new_content", "request").get() is None
     assert list(tmp_path.glob("*.bin")) == []
+
+
+def _hold_writer(directory: Path, ready: Event, release: Event) -> None:
+    with VerifiedFileCache(directory, 1024)._writer():
+        ready.set()
+        if not release.wait(30):
+            raise TimeoutError
+
+
+def test_render_cache_rejects_cross_process_writes_until_release(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    cache = _test_cache(tmp_path)
+    entries = [
+        cache.entry("pet_info", "25"),
+        cache.bind("release", lambda _: True).entry("pet_info", "25"),
+    ]
+    for entry in entries:
+        entry.put(b"original")
+    ctx = multiprocessing.get_context("spawn")
+    ready, release = ctx.Event(), ctx.Event()
+    owner = ctx.Process(target=_hold_writer, args=(tmp_path, ready, release))
+    owner.start()
+    try:
+        assert ready.wait(20)
+        before = {
+            p.name: p.read_bytes() for p in tmp_path.glob("*.*") if p.suffix != ".lock"
+        }
+        with pytest.raises(CacheWriterBusyError):
+            cache.cleanup()
+        for entry in entries:
+            entry.put(b"blocked")
+        assert caplog.text.count("Render cache writer busy") == len(entries)
+        assert before == {
+            p.name: p.read_bytes() for p in tmp_path.glob("*.*") if p.suffix != ".lock"
+        }
+    finally:
+        release.set()
+        owner.join(10)
+    assert owner.exitcode == 0
+    for entry in entries:
+        assert entry.get() == b"original"
+        entry.put(b"next")
+        assert entry.get() == b"next"
+
+
+def test_competing_cache_writers_fail_before_modifying_entries(tmp_path: Path) -> None:
+    first = VerifiedFileCache(tmp_path, 5)
+    second = VerifiedFileCache(tmp_path, 5)
+    first.put("old", b"old")
+    with first._writer():
+        with pytest.raises(BlockingIOError):
+            second.put("old", b"new")
+        with pytest.raises(BlockingIOError):
+            second.cleanup()
+    assert first.get("old") == b"old"
+    second.put("next", b"x")
+    os.utime(
+        next(p for p in tmp_path.glob("*.bin") if p.stat().st_size == len(b"old")),
+        (1, 1),
+    )
+    first.put("new", b"xx")
+    assert first.get("old") is None
+    assert first.get("next") == b"x"
+    assert first.get("new") == b"xx"
+
+
+def test_cache_sweeps_in_batches_and_reclaims_orphans(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "ironsbot.integrations.storage.verified_file_cache._SWEEP_INTERVAL", 3
+    )
+    cache = VerifiedFileCache(tmp_path, 1024)
+    cache.put("first", b"a")
+    orphan = tmp_path / "orphan.bin"
+    orphan.write_bytes(b"unused")
+    cache.put("second", b"b")
+    cache.put("third", b"c")
+    assert orphan.exists()
+    cache.put("fourth", b"d")
+    assert not orphan.exists()
+    assert cache.get("first") == b"a"
+
+
+def test_full_cache_keeps_bounded_headroom_for_new_entries(tmp_path: Path) -> None:
+    capacity = 140
+    cache = VerifiedFileCache(tmp_path, capacity)
+    for index in range(capacity + 1):
+        cache.put(str(index), b"x")
+    count = len(list(tmp_path.glob("*.bin")))
+    assert capacity * 95 // 100 <= count < capacity
+    cache.put("extra", b"x")
+    assert len(list(tmp_path.glob("*.bin"))) == count + 1
 
 
 def test_render_cache_cleanup_removes_least_recently_used_entry(tmp_path: Path) -> None:
