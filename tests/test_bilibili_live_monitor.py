@@ -28,7 +28,7 @@ from ironsbot.services.bilibili.live_preview import (
 from ironsbot.services.messaging.delivery_tasks import DeliveryIntent, StoredDelivery
 from tests.test_bilibili_category_subscriptions import _service
 from tests.test_bilibili_live_preview import dynamic
-from tests.test_proactive_delivery import FakeFeatures, FakeMessenger, _delivery
+from tests.test_proactive_delivery import FakeFeatures, FakeMessenger, _delivery, _text
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -77,6 +77,32 @@ def _monitor(
 
 def _preview(source: str = "one", text: str = "11月14日19:00开启直播") -> dict:
     return dynamic(text, uid=UID, source=source)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("known", [False, True])
+async def test_live_start_uses_known_name_before_uid(
+    tmp_path: Path, *, known: bool
+) -> None:
+    monitor, clock, fetch, messenger = _monitor(tmp_path)
+    monitor.ingest(_preview())
+    fallback = f"UID {UID}"
+    baseline = "公开昵称" if known else fallback
+    fetch.return_value = {
+        UID: LiveObservation(
+            UID, 700002, live=False, live_time=0, title="旧标题", name=baseline
+        )
+    }
+    await monitor.tick()
+    clock[0] = START
+    fetch.return_value = {
+        UID: LiveObservation(
+            UID, 700002, live=True, live_time=int(START), title="直播", name=fallback
+        )
+    }
+    await monitor.tick()
+    assert len(messenger.calls) == 1
+    assert f"【B站开播提醒】{baseline}\n" in _text(messenger.calls[0][1])
 
 
 @pytest.mark.asyncio
