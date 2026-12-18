@@ -21,18 +21,32 @@ services:
     dns:
       - 223.5.5.5
       - 119.29.29.29
-    env_file:
-      - .env.prod
     environment:
       APP_CONFIG_PATH: "/config/ironsbot.toml"
       IRONSBOT_PORT: "${IRONSBOT_PORT:-8080}"
       ONEBOT_ACCESS_TOKEN: "${ONEBOT_ACCESS_TOKEN:?use --env-file .env.prod for the NapCat stack}"
-      # Optional deployment overrides. Complete QQ Official credentials always
-      # force OneBot outbound silent regardless of ONEBOT_SEND_MESSAGES.
-      # ONEBOT_ENABLED: "true"
-      # ONEBOT_SEND_MESSAGES: "true"
-      # ONEBOT_IDENTITY_VERIFICATION: "false"
-      # ONEBOT_TRUSTED_OFFICIAL_BOT_EXAMPLE_BOT: "123456789"
+      # Pass through only declared keys. Unset keys leave TOML defaults intact.
+      ENVIRONMENT:
+      ONEBOT_SECRET:
+      ONEBOT_ENABLED:
+      ONEBOT_SEND_MESSAGES:
+      ONEBOT_IDENTITY_VERIFICATION:
+      ONEBOT_WS_URLS:
+      ONEBOT_API_ROOTS:
+      API_TIMEOUT:
+      NICKNAME:
+      SENDPIC_CNB_TOKEN:
+      GITHUB_WORKFLOW_TOKEN:
+      DOCKER_REGISTRY_USERNAME:
+      DOCKER_REGISTRY_TOKEN:
+      # Match these suffixes to the configured accounts and providers.
+      ONEBOT_TRUSTED_OFFICIAL_BOT_EXAMPLE_BOT:
+      APP_SECRET_10001:
+      AI_KEY_DEEPSEEK:
+      AI_KEY_FUMIN:
+      AI_KEY_NOMISS:
+      SEER_PASSWORD_123456789:
+      SEER_PASSWORD_987654321:
     logging:
       driver: "json-file"
       options:
