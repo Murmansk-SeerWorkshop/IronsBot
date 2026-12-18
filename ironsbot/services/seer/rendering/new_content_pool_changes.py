@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 @dataclass(frozen=True, slots=True)
 class PoolChangePet:
     entity_id: int
+    name: str
     image: str | None
 
 
@@ -57,7 +58,9 @@ def present_pool_changes(
             _limit_key(item.payload.get("current_limit")),
         )
         grouped.setdefault(transition, []).append(
-            PoolChangePet(item.entity_id, images.get((category, item.entity_id)))
+            PoolChangePet(
+                item.entity_id, item.name, images.get((category, item.entity_id))
+            )
         )
 
     master = category == "peak_master_pool"
