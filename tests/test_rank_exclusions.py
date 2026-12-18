@@ -1,5 +1,5 @@
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, cast
 
 import pytest
@@ -12,7 +12,7 @@ from ironsbot.core.rank_exclusions import (
 )
 from ironsbot.services.seer.rank import RankService
 from ironsbot.services.seer.rank_exclusions import RankExclusionPolicy
-from ironsbot.services.seer.rank_models import RankEntry, RankPageWrite
+from ironsbot.services.seer.rank_models import RankEntry, RankPageWrite, RankRevisions
 
 if TYPE_CHECKING:
     from ironsbot.services.operations.headless import HeadlessGame
@@ -25,6 +25,7 @@ GAME = cast("HeadlessGame", object())
 @dataclass
 class FakeRankCache:
     saved: list[tuple[int, int, int, int]]
+    revisions: RankRevisions = field(default_factory=RankRevisions)
 
     def page(self, **_kwargs: object) -> None:
         return None

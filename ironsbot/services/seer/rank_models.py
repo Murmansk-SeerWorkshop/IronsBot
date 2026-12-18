@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterator, Mapping
 
     from ironsbot.services.seer.somua_models import SomuaCommonSlot
 
@@ -16,6 +18,35 @@ class RankEntry:
     id: int
     nick: str
     score: int
+
+
+class RankRevisions:
+    """Track committed pages by cycle, including writes by parallel lookup tasks."""
+
+    def __init__(self) -> None:
+        self._versions: dict[tuple[int, int], int] = {}
+        self._writes: ContextVar[dict[tuple[int, int], int] | None] = ContextVar(
+            "rank_lookup_writes", default=None
+        )
+
+    def current(self, scope: tuple[int, int]) -> int:
+        return self._versions.get(scope, 0)
+
+    def committed(self, key: int, sub_key: int) -> None:
+        scope = key, sub_key
+        self._versions[scope] = self.current(scope) + 1
+        writes = self._writes.get()
+        if writes is not None:
+            writes[scope] = writes.get(scope, 0) + 1
+
+    @contextmanager
+    def track(self) -> Iterator[dict[tuple[int, int], int]]:
+        writes: dict[tuple[int, int], int] = {}
+        token = self._writes.set(writes)
+        try:
+            yield writes
+        finally:
+            self._writes.reset(token)
 
 
 @dataclass(slots=True)

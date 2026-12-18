@@ -38,6 +38,41 @@ MAX_CONFLICT_ATTEMPTS = 2
 
 
 @pytest.mark.asyncio
+async def test_same_score_reordering_invalidates_only_updated_cycle(
+    tmp_path: Path,
+) -> None:
+    a = RankEntry(PLAYER_ID, "a", 100)
+    b = RankEntry(PLAYER_ID + 1, "b", 100)
+    transport = AsyncMock(return_value=[a, b])
+    service = replace(_service(tmp_path), fetch_online_page=transport)
+    game = cast("Any", None)
+
+    async def lookup() -> int | None:
+        result = await service.find_rank(
+            game,
+            key=240,
+            sub_key=1,
+            user_id=PLAYER_ID,
+            title="rank",
+            score_name="score",
+        )
+        return result.rank
+
+    assert await lookup() == 1
+    cycle = 240, 1
+    version = service.cache.revisions.current(cycle)
+    transport.return_value = [b, a]
+    await service.fetch_page_result(game, key=240, sub_key=2, start=0, end=1)
+    assert service.cache.revisions.current(cycle) == version
+    assert await lookup() == 1
+    await service.fetch_page_result(game, key=240, sub_key=1, start=0, end=1)
+    assert await lookup() == 2  # noqa: PLR2004
+    refreshed = service.cache.revisions.current(cycle)
+    service.cache.save_miss(key=240, sub_key=1, user_id=PLAYER_ID, searched_limit=LIMIT)
+    assert service.cache.revisions.current(cycle) == refreshed + 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("excluded", [False, True])
 @pytest.mark.parametrize("conflict", ["duplicate", "inversion"])
 async def test_range_rejects_moving_pages_before_numbering(

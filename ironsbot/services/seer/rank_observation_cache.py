@@ -38,7 +38,10 @@ async def find_confirmed_rank(  # noqa: PLR0913
 ) -> RankLookupResult:
     rank_key = service.exclusion_policy.rank_key_for_protocol(key=key, sub_key=sub_key)
     # Authorization/exclusion must precede reuse. Scope includes the protocol cycle.
-    identity = (user_id, key, sub_key)
+    revisions = service.cache.revisions
+    scope = key, sub_key
+    version = revisions.current(scope)
+    identity = (user_id, key, sub_key, version)
     ttl = service.config.player_lookup.recent_cache_max_age_seconds
     cached = service._confirmed.get(identity, ttl)
     if cached is not None and (
@@ -66,7 +69,7 @@ async def find_confirmed_rank(  # noqa: PLR0913
             return result
         service._confirmed.discard(identity)
 
-    async def load() -> CachedObservation:
+    async def query() -> RankLookupResult:
         async def attempt() -> RankLookupResult:
             return await service._find_rank_uncached(
                 game,
@@ -94,8 +97,16 @@ async def find_confirmed_rank(  # noqa: PLR0913
                 result.cost.conflict_retries = 1
             finally:
                 rank_conflict_retry_used.reset(token)
+        return result
+
+    async def load() -> CachedObservation:
+        with revisions.track() as writes:
+            result = await query()
+        # Only this lookup's own commits can advance its observation safely.
+        current = revisions.current(scope)
         if (
-            result.failure is None
+            current == version + writes.get(scope, 0)
+            and result.failure is None
             and not result.cost.restricted_miss
             and not result.excluded
             and result.queried
@@ -103,7 +114,9 @@ async def find_confirmed_rank(  # noqa: PLR0913
             and (result.observed_score is None or result.observed_score == result.score)
             and (target_score is None or result.score == target_score)
         ):
-            service._confirmed.save(identity, result, result.fetched_at)
+            service._confirmed.save(
+                (user_id, key, sub_key, current), result, result.fetched_at
+            )
         return CachedObservation(result, result.fetched_at or now().timestamp())
 
     shared_key = (*identity, target_score, search_limit, anchor_only)
