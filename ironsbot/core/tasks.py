@@ -79,6 +79,11 @@ async def run_owned_operation(
     except BaseException:
         coroutine.close()
         raise
+    return await drain_task(worker)
+
+
+async def drain_task(worker: asyncio.Task[T]) -> T:
+    """Defer caller cancellation until an already started task has finished."""
     cancelled = False
     while True:
         try:
