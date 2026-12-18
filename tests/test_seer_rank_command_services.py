@@ -119,6 +119,10 @@ async def test_rank_page_conflict_is_reported_without_false_list(
     )
     message = await service.list(RankListCommand(kind="global", rank_key="图鉴积分"))
     assert message == str(RankPageConflictError())
+    reply = await service.prepare_score(
+        RankScoreCommand(rank_key="图鉴积分", score=151), conversation=None
+    )
+    assert not reply.request_succeeded and reply.message == str(RankPageConflictError())
 
 
 @pytest.mark.asyncio
