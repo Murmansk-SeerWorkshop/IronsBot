@@ -476,6 +476,7 @@ docker() {
     sha = "b" * 40
     pinned = [f"{repo}:sha-{sha}" for repo in ("ghcr", "hub")]
     latest = ["ghcr:latest", "hub:latest"]
+    mutable = ["ghcr:main", "hub:test"]
     result = subprocess.run(
         [_bash(), "--noprofile", "--norc", script.name],
         cwd=tmp_path,
@@ -491,7 +492,7 @@ docker() {
             "GITHUB_STEP_SUMMARY": "summary",
             "GITHUB_OUTPUT": "outputs",
             "RUNNER_TEMP": ".",
-            "IMAGE_TAGS": "\n".join(latest + pinned),
+            "IMAGE_TAGS": "\n".join(latest + mutable + pinned),
         },
         check=False,
         capture_output=True,
@@ -500,7 +501,7 @@ docker() {
     if scenario == "partial":
         assert b"Latest promotion incomplete" in result.stdout
     assert (tmp_path / "pushes").read_text().splitlines() == (
-        pinned + latest if scenario in {"ok", "partial"} else pinned
+        pinned + mutable + latest if scenario in {"ok", "partial"} else pinned
     )
 
 
