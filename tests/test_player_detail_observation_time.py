@@ -49,6 +49,9 @@ RANK_AT = LIVE_AT - 120
     "evidence",
     [
         "old_rank",
+        "expired_rank",
+        "future_rank",
+        "invalid_rank",
         "old_snapshot",
         "unknown_rank",
         "unknown_snapshot",
@@ -70,6 +73,7 @@ async def test_detail_observation_survives_composition_and_reply_reuse(
         lambda: datetime.fromtimestamp(clock[0], tz=timezone.utc),
     )
     config = SeerConfig()
+    config.player.background_refresh.cache_ttl_seconds = 300
     result = RankLookupResult(
         title="rank",
         score_name="score",
@@ -78,6 +82,12 @@ async def test_detail_observation_survives_composition_and_reply_reuse(
         queried=True,
         fetched_at=None if evidence == "unknown_rank" else RANK_AT,
     )
+    if evidence == "expired_rank":
+        result.fetched_at = LIVE_AT - 300
+    if evidence == "future_rank":
+        result.fetched_at = LIVE_AT + 1
+    if evidence == "invalid_rank":
+        result.fetched_at = float("nan")
     if evidence == "timeout_fallback":
         result.failure = "查询超时"
         result.fallback_cached_at = RANK_AT
@@ -136,12 +146,15 @@ async def test_detail_observation_survives_composition_and_reply_reuse(
     reply = await service.shortcut(cast("Any", game), command, PLAYER_ID)
     expected = {
         "old_rank": RANK_AT,
+        "expired_rank": LIVE_AT - 300,
+        "future_rank": None,
+        "invalid_rank": None,
         "old_snapshot": BASE_AT,
         "unknown_rank": None,
         "unknown_snapshot": LIVE_AT,
         "timeout_fallback": RANK_AT,
     }
-    expected_at = LIVE_AT if kind == "peak" else expected[evidence]
+    expected_at = expected[evidence]
     assert reply.text.splitlines()[1] == format_player_data_time(expected_at)
     assert reply.fetched_at == expected_at
     if evidence == "timeout_fallback":
@@ -149,7 +162,7 @@ async def test_detail_observation_survives_composition_and_reply_reuse(
         assert await service.cached_or_inflight_reply(PLAYER_ID, kind) is None
         return
     assert reply.complete
-    if expected_at is None:
+    if expected_at is None or evidence == "expired_rank":
         assert await service.cached_or_inflight_reply(PLAYER_ID, kind) is None
         return
     clock[0] += 30
