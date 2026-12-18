@@ -53,6 +53,7 @@ class NewContentMenuItem:
     preview: bool = False
     change_label: str = ""
     related_pets: str = ""
+    awakened: NewContentMenuItem | None = None
 
 
 @dataclass(frozen=True, slots=True)

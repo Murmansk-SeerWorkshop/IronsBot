@@ -697,6 +697,7 @@ class NewContentConfig(BaseModel):
     auto_expand_max_items: int = Field(
         default=default_value("seer.new_content.auto_expand_max_items"), ge=0
     )
+    group_awakened_cards: bool = default_value("seer.new_content.group_awakened_cards")
 
     @field_validator("expanded_categories", mode="before")
     @classmethod
