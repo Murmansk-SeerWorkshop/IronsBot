@@ -7,7 +7,6 @@ from dataclasses import dataclass, replace
 from functools import partial
 from typing import TYPE_CHECKING, TypeVar
 
-from ironsbot.core.platform import reference_digest
 from ironsbot.core.semantic_requests import (
     ActionDefinition,
     SemanticRequest,
@@ -37,6 +36,7 @@ from ironsbot.services.seer.player_request_protection import (
     player_request_protection_message,
 )
 from ironsbot.services.seer.query_work import QueryWorkMeter, query_work_scope
+from ironsbot.services.seer.rank_cache_queries import quota_cache_reply
 from ironsbot.services.seer.rank_list_formatting import timestamp_text
 from ironsbot.services.seer.rank_list_global_messages import (
     format_global_rank_message,
@@ -125,6 +125,11 @@ class RankPlayerPreparedReply:
     on_delivered: Callable[[], None] | None = None
     lookup: RankLookupResult | None = None
     request_succeeded: bool = True
+    on_finished: Callable[[], None] | None = None
+
+    def finished(self) -> None:
+        if self.on_finished is not None:
+            self.on_finished()
 
     def delivered(self) -> None:
         if self.on_delivered is not None:
@@ -323,7 +328,9 @@ class RankQueryService:
         if ticket is None or quotas is None:
             return await self._run_headless_request(operation, actor=actor, label=label)
         if not ticket.allowed:
-            return self._quota_cache_reply(command, conversation)
+            return quota_cache_reply(
+                self._rank, command, self.default_limit(conversation)
+            )
         charge = False
         try:
             with query_work_scope(QueryWorkMeter("foreground")) as meter:
@@ -341,77 +348,6 @@ class RankQueryService:
         finally:
             quotas.finish_rank(ticket, charge=charge)
 
-    def _quota_cache_reply(
-        self,
-        command: RankListCommand | RankScoreCommand,
-        conversation: ConversationRef | None,
-    ) -> RankListPreparedReply:
-        unavailable = RankListPreparedReply(
-            "今日榜单实时额度已用完或正在使用，暂无完整缓存。", request_succeeded=False
-        )
-        spec = self._rank.get_spec(command.rank_key)
-        if self._rank.spec_needs_sub_key(spec):
-            return unavailable
-        if isinstance(command, RankListCommand):
-            window = self._rank.cached_visible_range_result(
-                rank_key=command.rank_key,
-                key=spec.key,
-                sub_key=spec.sub_key,
-                start_rank=command.start_rank,
-                count=command.limit,
-                allow_stale=self._rank.config.allow_stale_cache,
-            )
-            if (
-                window is None
-                or window.fetched_at is None
-                or window.incomplete_reason
-                or len(window.items) != command.limit
-            ):
-                return unavailable
-            message = format_global_rank_message(
-                spec,
-                window.items,
-                timestamp=timestamp_text(window.fetched_at),
-                start_rank=command.start_rank,
-                requested_count=command.limit,
-                ranks=window.ranks,
-            )
-        else:
-            if spec.score_format == "completion_time":
-                return unavailable
-            limit = self.default_limit(conversation)
-            segment = self._rank.cached_score_segment(
-                rank_key=command.rank_key,
-                key=spec.key,
-                sub_key=spec.sub_key,
-                title=spec.title,
-                score_name=spec.unit,
-                target_score=command.score,
-                sample_limit=limit,
-                allow_stale=self._rank.config.allow_stale_cache,
-            )
-            if (
-                segment is None
-                or segment.fetched_at is None
-                or not segment.queried
-                or segment.truncated
-                or segment.budget_exhausted
-                or not (segment.items or segment.boundary_score is not None)
-            ):
-                return unavailable
-            message = format_global_rank_score_message(
-                spec,
-                segment,
-                timestamp=timestamp_text(segment.fetched_at),
-                display_limit=limit,
-            )
-            if not segment.items:
-                message += f"\n缓存截至{timestamp_text(segment.fetched_at)}。"
-        return RankListPreparedReply(
-            "今日榜单实时额度已用完或正在使用，以下为历史缓存。\n" + message,
-            request_succeeded=False,
-        )
-
     async def player(
         self,
         command: RankPlayerCommand,
@@ -427,7 +363,7 @@ class RankQueryService:
         prepared.delivered()
         return prepared.message
 
-    async def prepare_player(  # noqa: PLR0911
+    async def prepare_player(
         self,
         command: RankPlayerCommand,
         *,
@@ -437,7 +373,6 @@ class RankQueryService:
         """Prepare a player-rank reply without committing delivery quota."""
 
         command, mode = _resolve_global_command(command)
-        spec = GLOBAL_RANKS[command.rank_key]
         if not is_valid_player_id(command.player_id):
             return RankPlayerPreparedReply(
                 PLAYER_ID_ERROR_MESSAGE, request_succeeded=False
@@ -456,14 +391,55 @@ class RankQueryService:
                     )
                 )
             return RankPlayerPreparedReply(quota_message, request_succeeded=False)
-        anchor_only = bool(quota_message)
+        quotas = self._quotas
+        ticket = (
+            quotas.reserve_player_rank(
+                actor, command.player_id, f"rank:{command.rank_key}"
+            )
+            if quotas is not None and actor is not None
+            else None
+        )
+        if ticket is not None and not ticket.allowed:
+            return RankPlayerPreparedReply(
+                "今日查询额度正在使用，请稍后重试。", request_succeeded=False
+            )
+        handed_off = False
+        try:
+            reply = await self._prepare_live_player(command, actor, conversation, mode)
+            if (
+                ticket is None
+                or quotas is None
+                or reply.lookup is None
+                or reply.lookup.failure is not None
+                or reply.lookup.cost.lightweight_confirmed
+            ):
+                return reply
+            reply = replace(
+                reply,
+                on_delivered=partial(quotas.finish_rank, ticket, charge=True),
+                on_finished=partial(quotas.finish_rank, ticket, charge=False),
+            )
+            handed_off = True
+            return reply
+        finally:
+            if ticket is not None and quotas is not None and not handed_off:
+                quotas.finish_rank(ticket, charge=False)
+
+    async def _prepare_live_player(
+        self,
+        command: RankPlayerCommand,
+        actor: ActorRef | None,
+        conversation: ConversationRef | None,
+        mode: PeakType | None,
+    ) -> RankPlayerPreparedReply:
+        spec = GLOBAL_RANKS[command.rank_key]
         try:
             result = await self._run_headless_request(
                 lambda: self._fetch_player_message(
                     command,
                     actor,
                     conversation=conversation,
-                    anchor_only=anchor_only,
+                    anchor_only=False,
                 ),
                 actor=actor,
                 label="榜单玩家查询",
@@ -498,25 +474,10 @@ class RankQueryService:
             return RankPlayerPreparedReply(
                 f"❌ {spec.title}玩家查询失败：{error}", request_succeeded=False
             )
-        if quota_message:
-            return RankPlayerPreparedReply(
-                self._with_peak_reference(result.message, mode)
-                if result.lookup.cost.lightweight_confirmed
-                else quota_message
-            )
-        should_record_quota = (
-            result.lookup.failure is None
-            and not result.lookup.cost.lightweight_confirmed
-        )
         return RankPlayerPreparedReply(
             self._with_peak_reference(result.message, mode)
             if result.lookup.failure is None
             else result.message,
-            on_delivered=(
-                partial(self._record_successful_player_quota, command, actor)
-                if should_record_quota
-                else None
-            ),
             lookup=result.lookup,
             request_succeeded=result.lookup.failure is None,
         )
@@ -789,37 +750,9 @@ class RankQueryService:
             actor=actor,
             player_id=command.player_id,
             action_key=f"rank:{command.rank_key}",
+            include_pending=False,
         )
         return "" if decision.allowed else decision.message
-
-    def _record_player_quota(
-        self,
-        command: RankPlayerCommand,
-        actor: ActorRef | None,
-    ) -> str:
-        if self._quotas is None or actor is None:
-            return ""
-        decision = self._quotas.consume(
-            actor=actor,
-            player_id=command.player_id,
-            action_key=f"rank:{command.rank_key}",
-        )
-        return "" if decision.allowed else decision.message
-
-    def _record_successful_player_quota(
-        self,
-        command: RankPlayerCommand,
-        actor: ActorRef | None,
-    ) -> None:
-        quota_message = self._record_player_quota(command, actor)
-        if quota_message and actor is not None:
-            logger.warning(
-                "rank player quota changed before successful record: "
-                "actor_ref=%s player=%s rank_key=%s",
-                reference_digest(actor.id),
-                command.player_id,
-                command.rank_key,
-            )
 
     async def _run_headless_request(
         self,
