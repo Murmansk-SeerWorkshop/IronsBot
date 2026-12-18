@@ -291,6 +291,31 @@ async def test_shared_message_reply_schedule_and_preferences(
     assert group_delivery.subscription_key == "web_activity_push"
 
 
+def test_restricted_schedule_keeps_same_key_activity_preference(tmp_path: Path) -> None:
+    key = "seer_activity_push"
+    task = MessageAction(
+        id="activity",
+        subscription_id=key,
+        feature="web_activity",
+        time="23:00",
+        target_groups=[1001],
+        messages=["activity"],
+    )
+    messaging = _messaging_resources(
+        tmp_path / "subscriptions.sqlite",
+        schedules=[task],
+        group_policy={"1001": ["web_activity"], "1002": ["web_activity", key]},
+    )
+    group = _group(1002)
+    messaging._store.set_time_preference(
+        group, key, ACTIVITY_LEAD_HOURS_PREFERENCE, "24,3"
+    )
+    messaging._prune_stale_preferences()
+    (option,) = messaging.push_time_options(group)
+    assert option.preference_type == ACTIVITY_LEAD_HOURS_PREFERENCE
+    assert option.current_value == "24,3"
+
+
 def test_shared_message_subscription_id_does_not_bypass_group_restriction(
     tmp_path: Path,
 ) -> None:
@@ -305,9 +330,11 @@ def test_shared_message_subscription_id_does_not_bypass_group_restriction(
     messaging = _messaging_resources(
         tmp_path / "subscriptions.sqlite",
         schedules=[task],
-        group_policy={"1002": ["web_activity"]},
+        group_policy={"1001": ["web_activity"], "1002": ["web_activity"]},
     )
     assert messaging._schedule_subscription_options(_group(1002)) == []
+    assert messaging.push_time_options(_group(1002)) == []
+    assert len(messaging.push_time_options(_group(1001))) == 1
 
 
 @pytest.mark.asyncio
