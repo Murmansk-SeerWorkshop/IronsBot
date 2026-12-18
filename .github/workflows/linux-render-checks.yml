@@ -20,6 +20,8 @@ on:
             - "packages/litehtml_core/**"
             - "tests/test_litehtml_binding.py"
             - "tests/test_seer_render_coordinator.py"
+            - "ironsbot/integrations/storage/verified_file_cache.py"
+            - "tests/test_seer_render_cache_storage.py"
             - "tests/test_shared_render_pipeline.py"
             - "tests/test_bilibili_media_cleanup.py"
             - "uv.lock"
@@ -49,7 +51,7 @@ jobs:
                   IRONSBOT_NATIVE_RENDER_TESTS: "1"
               run: |
                   uv run --no-sync pytest -q --tb=short -rs --junitxml="$RUNNER_TEMP/linux-checks.xml" \
-                    tests/test_litehtml_binding.py tests/test_seer_render_coordinator.py tests/test_bilibili_media_cleanup.py tests/test_shared_render_pipeline.py
+                    tests/test_seer_render_cache_storage.py tests/test_litehtml_binding.py tests/test_seer_render_coordinator.py tests/test_bilibili_media_cleanup.py tests/test_shared_render_pipeline.py
                   python - <<'PY'
                   import os
                   import xml.etree.ElementTree as ET
