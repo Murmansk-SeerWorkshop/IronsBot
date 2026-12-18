@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass, replace
 from time import perf_counter
@@ -17,7 +18,7 @@ if TYPE_CHECKING:
 
 AI_TEST_PROMPT = "请只回复 OK"
 AI_MODELS_EMPTY_ERROR = "AI model list is empty"
-AUTH_FAILURE_STATUS_CODES = frozenset({401, 403})
+PROVIDER_FAILURE_STATUS_CODES = frozenset({401, 402, 403, 429})
 logger = logging.getLogger(__name__)
 
 
@@ -49,9 +50,22 @@ class HttpAiCompletionClient:
         self,
         messages: list[HistoryMessage],
     ) -> AiResponseResult:
+        try:
+            async with asyncio.timeout(self._config.timeout):
+                return await self._attempt_models(messages)
+        except TimeoutError:
+            raise AiRequestTimeoutError from None
+
+    async def _attempt_models(self, messages: list[HistoryMessage]) -> AiResponseResult:
         last_failure: Exception | AiResponseResult | None = None
+        deadline = perf_counter() + self._config.timeout
+        attempts: list[str] = []
         for provider_name, provider in self._config.configured_providers:
             for model in provider.models:
+                remaining = deadline - perf_counter()
+                if remaining <= 0:
+                    raise AiRequestTimeoutError
+                label = f"{provider_name}/{model}"
                 try:
                     response = await self._client.post(
                         f"{provider.base_url}/chat/completions",
@@ -62,7 +76,7 @@ class HttpAiCompletionClient:
                             model=model,
                             thinking=provider.thinking,
                         ),
-                        timeout=self._config.timeout,
+                        timeout=remaining,
                         follow_redirects=True,
                     )
                 except httpx.HTTPError as exc:
@@ -73,7 +87,8 @@ class HttpAiCompletionClient:
                         type(exc).__name__,
                     )
                     last_failure = exc
-                    continue
+                    attempts.append(f"{label}: {type(exc).__name__}")
+                    break
 
                 result = replace(
                     _parse_http_response(response),
@@ -91,11 +106,14 @@ class HttpAiCompletionClient:
                     result.error_title,
                 )
                 last_failure = result
-                if result.status_code in AUTH_FAILURE_STATUS_CODES:
+                attempts.append(
+                    f"{label}: HTTP {result.status_code} ({result.error_kind})"
+                )
+                if result.status_code in PROVIDER_FAILURE_STATUS_CODES:
                     break
 
         if isinstance(last_failure, AiResponseResult):
-            return last_failure
+            return replace(last_failure, attempts=tuple(attempts))
         if isinstance(last_failure, httpx.TimeoutException):
             raise AiRequestTimeoutError from None
         if last_failure is not None:

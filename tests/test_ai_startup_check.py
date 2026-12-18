@@ -133,6 +133,45 @@ def test_startup_check_uses_the_first_working_fallback_model(
     assert "提供商/模型：test/backup" in recorder.parts[0][2]
 
 
+def test_startup_does_not_retry_rate_limited_provider(monkeypatch: MonkeyPatch) -> None:
+    checked: list[str] = []
+
+    async def limited(settings: AiApiSettings) -> AiApiTestResult:
+        checked.append(settings.model)
+        return AiApiTestResult(
+            ok=False, elapsed_ms=1, status_code=429, error="sensitive"
+        )
+
+    recorder = _StartupNoticeRecorder()
+    monkeypatch.setattr(health, "check_ai_api", limited)
+    asyncio.run(
+        health.check_configured_ai_api(
+            configured_ai_config(models=("primary", "unused")),
+            cast("StartupNoticeService", recorder),
+        )
+    )
+    assert checked == ["primary"]
+    assert "HTTP 429" in recorder.parts[0][2]
+    assert "sensitive" not in recorder.parts[0][2]
+
+
+def test_startup_timeout_caps_entire_check(monkeypatch: MonkeyPatch) -> None:
+    async def slow(_settings: AiApiSettings) -> AiApiTestResult:
+        await asyncio.Event().wait()
+        raise AssertionError
+
+    recorder = _StartupNoticeRecorder()
+    monkeypatch.setattr(health, "check_ai_api", slow)
+    asyncio.run(
+        health.check_configured_ai_api(
+            configured_ai_config(models=("primary", "unused"), timeout=0.05),
+            cast("StartupNoticeService", recorder),
+        )
+    )
+    assert len(recorder.parts) == 1
+    assert "总超时" in recorder.parts[0][2]
+
+
 def test_missing_ai_key_skips_startup_check(monkeypatch: MonkeyPatch) -> None:
     async def unexpected_check(_settings: AiApiSettings) -> AiApiTestResult:
         raise AssertionError
