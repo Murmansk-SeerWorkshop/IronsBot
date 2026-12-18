@@ -312,11 +312,7 @@ class NewContentSnapshotBuilder:
             "peak_expert_pool",
             "peak_master_pool",
         }:
-            resource_id = require_int(
-                item.payload.get("resource_id", item.entity_id),
-                field=f"{item.category}.resource_id",
-            )
-            return _seer_asset("pet_head", resource_id, required=True)
+            return _seer_asset("pet_head", pet_head_resource_id(item), required=True)
         if item.category == "pet_skin":
             return _seer_asset(
                 "pet_head",
@@ -357,6 +353,13 @@ class NewContentSnapshotBuilder:
                 field="pet_skin.resource_id",
             )
         )
+
+
+def pet_head_resource_id(item: NewContentItem) -> int:
+    return require_int(
+        item.payload.get("resource_id", item.entity_id),
+        field=f"{item.category}.resource_id",
+    )
 
 
 def _seer_asset(

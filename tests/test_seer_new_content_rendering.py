@@ -337,7 +337,12 @@ async def test_root_menu_materializes_peak_pool_preview_images(
         baseline_established=True,
         config_version="20260803",
         weekly_cycle="2026-08-03",
-        items=(_item("peak_pool", 5000, previous_limit=0, current_limit=2),),
+        items=(
+            _item("peak_pool", 5000, previous_limit=0, current_limit=2),
+            _item(
+                "peak_pool", 5001, resource_id=5000, previous_limit=0, current_limit=2
+            ),
+        ),
     )
 
     result = await render_new_content_menu(
@@ -358,6 +363,7 @@ async def test_root_menu_materializes_peak_pool_preview_images(
     if expected:
         assert preview is not None
         assert preview.matrix_rows[0].cells[1][0].image is not None
+        assert preview.matrix_rows[0].cells[1][1].image is not None
         assert images.requests == [("pet_head", "5000")]
     else:
         assert preview is None
