@@ -37,8 +37,8 @@ def configure_process_timezone() -> None:
 class ExtensionBootError(RuntimeError):
     """Registration cannot safely be retried in this interpreter."""
 
-    def __init__(self, cause: Exception | SystemExit, *, recovered: bool) -> None:
-        self.next_mode = "disabled" if recovered else "verified"
+    def __init__(self, cause: Exception | SystemExit, *, next_mode: str) -> None:
+        self.next_mode = next_mode
         super().__init__(type(cause).__name__)
 
 
@@ -61,9 +61,7 @@ def bootstrap() -> Application:
     except (Exception, SystemExit) as error:
         if not catalog.entry_points:
             raise
-        raise ExtensionBootError(
-            error, recovered=catalog.reason == "verified"
-        ) from error
+        raise ExtensionBootError(error, next_mode=catalog.next_recovery_mode) from error
     catalog.remember_verified()
     if catalog.reason and settings.operations.private_extensions.enabled:
         application.resources.startup_notice.add(
