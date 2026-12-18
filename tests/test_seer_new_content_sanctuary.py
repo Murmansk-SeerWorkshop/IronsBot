@@ -18,6 +18,7 @@ from ironsbot.services.seer.data import (
     DataPublicationChangedError,
     DataUnavailableError,
 )
+from ironsbot.services.seer.equipment import EquipmentQueryService
 from ironsbot.services.seer.new_content import (
     AUTOCARD_NEW_CONTENT_CATEGORIES,
     NewContentCategory,
@@ -89,7 +90,9 @@ async def test_content_detail_reuses_domain_selector(
         dependencies.autocard,
         _selection_scope,
     )
-    item = NewContentItem(category, 9, "test", 9, {"resource_id": 123})
+    item = NewContentItem(
+        category, 9, "test", 9, {"resource_id": 123, "description": "snapshot"}
+    )
 
     detail = await service.select(_menu_snapshot(item), item)
 
@@ -98,6 +101,29 @@ async def test_content_detail_reuses_domain_selector(
     call = dependencies.mock_calls[0]
     assert call[0] == selector
     assert call.args == args
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("category", ["suit", "equip", "mount"])
+async def test_missing_weekly_equipment_uses_only_published_description(
+    category: NewContentCategory,
+) -> None:
+    data = Mock()
+    data.get.return_value = nullcontext(None)
+    equipment = EquipmentQueryService(data, Mock())
+    service = NewContentDetailService(
+        Mock(), Mock(), equipment, Mock(), _selection_scope
+    )
+    empty = NewContentItem(category, 9, "测试", 9, {})
+    assert await service.select(_menu_snapshot(empty), empty) is None
+    item = NewContentItem(category, 9, "测试", 9, {"description": "说明内容"})
+    assert (
+        await service.select(_menu_snapshot(item), item) == "测试（发布说明）\n说明内容"
+    )
+    assert "未找到" in (await equipment.select("equip", 9)).message
+    data.get.side_effect = DataUnavailableError("offline")
+    with pytest.raises(DataUnavailableError):
+        await service.select(_menu_snapshot(item), item)
 
 
 @pytest.mark.asyncio

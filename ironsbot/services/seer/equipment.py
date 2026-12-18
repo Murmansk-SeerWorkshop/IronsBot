@@ -86,9 +86,13 @@ class EquipmentQueryService:
         self,
         kind: EquipmentKind,
         item_id: int,
+        *,
+        allow_missing: bool = False,
     ) -> QueryResult[int]:
         with self._data.get(self._getter(kind), item_id) as item:
             if item is None:
+                if allow_missing:
+                    return QueryResult()
                 return QueryResult(
                     message=(
                         f"❌未找到{self._entity_name(kind)} {item_id}"
