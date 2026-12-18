@@ -361,6 +361,24 @@ def test_bad_overrides_are_not_replaced(tmp_path: Path, text: str) -> None:
         _load(tmp_path, text)
 
 
+def test_retired_live_socket_keys_warn_without_enabling_monitoring(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    settings = _load(
+        tmp_path,
+        """[bilibili.live_socket]
+enabled = false
+uids = []
+healthy_poll_seconds = 300
+trial_uid = 123456
+trial_start = 2026-01-01T10:00:00+08:00
+""",
+    )
+    assert not settings.bilibili.live_socket.enabled
+    for key in ("uids", "healthy_poll_seconds", "trial_uid", "trial_start"):
+        assert f"bilibili.live_socket.{key}" in caplog.text
+
+
 def test_packaged_defaults_are_standalone_and_contain_no_deployment_targets() -> None:
     document = project_settings_defaults()
     Settings.model_validate(document, extra="forbid")
