@@ -494,6 +494,7 @@ async def test_native_published_queries_cache_and_delivery(  # noqa: C901, PLR09
     )
     from ironsbot.services.seer.peak_modes import PeakType
     from ironsbot.services.seer.rank_models import RankEntry
+    from ironsbot.services.seer.render_assets import RenderAssetSession
 
     if kind == "player_lineup":
         if not (private_root := os.environ.get("IRONSBOT_PRIVATE_ROOT")):
@@ -571,6 +572,8 @@ async def test_native_published_queries_cache_and_delivery(  # noqa: C901, PLR09
                         inputs.cache,
                         inputs.version,
                     )
+                    assert isinstance(inputs.images, RenderAssetSession)
+                    assert inputs.images.complete, sorted(inputs.images.failures)
 
             @contextmanager
             def peak_session() -> Iterator[PeakRenderSession]:
