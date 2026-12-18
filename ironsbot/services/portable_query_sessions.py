@@ -226,6 +226,7 @@ class PortableQuerySessions(PortableSessionState):
             claim_unknown_numeric=spec.claim_unknown_numeric,
             refresh_on_return=spec.refresh_on_return,
             exit_label=spec.exit_label,
+            on_delivered=spec.on_delivered,
         )
         return install_navigation(
             self,

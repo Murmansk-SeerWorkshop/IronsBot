@@ -14,6 +14,10 @@ if TYPE_CHECKING:
     from ironsbot.core.message_input import MessageInputContext
     from ironsbot.services.portable_query_sessions import PortableQuerySessions
     from ironsbot.services.team.resource import TeamResourceService
+    from ironsbot.services.team.resource_subscriptions import (
+        TeamResourceSubscriptionPrompt,
+        TeamSubscriptionOffer,
+    )
 
 
 def subscription_confirmation(
@@ -21,19 +25,32 @@ def subscription_confirmation(
     message: OutboundMessage,
     context: MessageInputContext,
     sessions: PortableQuerySessions,
+    offer: TeamSubscriptionOffer,
 ) -> OutboundMessage:
     text = "".join(part.text for part in message.parts if isinstance(part, TextPart))
-    if "是否订阅这个战队？" not in text:
+    if (
+        offer.actor != context.message.actor
+        or offer.conversation != context.message.conversation
+    ):
         return message
-    pending = service.pending_prompt(context.message.conversation)
-    if pending is None or pending.prompted_by != context.message.actor:
-        return message
+    pending: TeamResourceSubscriptionPrompt | None = None
+
+    def delivered() -> None:
+        nonlocal pending
+        service.commit_offer(offer)
+        saved = service.pending_prompt(offer.conversation)
+        if (
+            saved
+            and saved.prompted_by == offer.actor
+            and saved.team_id == offer.team_id
+        ):
+            pending = saved
 
     def allowed(selected: MessageInputContext) -> bool:
         current = selected.message
         return (
-            current.actor == pending.prompted_by
-            and current.conversation == pending.conversation
+            current.actor == offer.actor
+            and current.conversation == offer.conversation
             and (
                 current.group_role in GROUP_MANAGER_ROLES
                 or service.is_superuser(current.actor)
@@ -45,7 +62,10 @@ def subscription_confirmation(
         )
 
     async def select(accepted: bool, selected: MessageInputContext) -> OutboundMessage:  # noqa: FBT001
-        if service.pending_prompt(selected.message.conversation) != pending:
+        if (
+            pending is None
+            or service.pending_prompt(selected.message.conversation) != pending
+        ):
             return OutboundMessage.from_text("该订阅建议已失效，请重新查询。")
         result = service.answer_prompt(
             conversation=selected.message.conversation,
@@ -62,6 +82,7 @@ def subscription_confirmation(
             text_inputs=(frozenset({"是", "y"}), frozenset({"否", "n"})),
             select=select,
             access=allowed,
+            on_delivered=delivered,
             prompt=OutboundMessage.from_text(text + "\n0.【取消】"),
             exit_message="已取消战队订阅确认。",
             exit_label="取消",

@@ -158,8 +158,30 @@ async def test_team_confirmation_has_independent_owner_and_single_commit(
     assert suggestion is not None
     sessions = PortableQuerySessions()
     menu = subscription_confirmation(
-        service, OutboundMessage.from_text(suggestion), context, sessions
+        service,
+        OutboundMessage.from_text(suggestion.text),
+        context,
+        sessions,
+        suggestion,
     )
+    assert not store.has_prompted_conversation(context.message.conversation)
+    sessions.record_delivery(
+        context, menu, SendResult(delivered=False, error_code="test")
+    )
+    assert not store.has_prompted_conversation(context.message.conversation)
+    retry = subscription_confirmation(
+        service,
+        OutboundMessage.from_text(suggestion.text),
+        context,
+        sessions,
+        suggestion,
+    )
+    delivered = SendResult(delivered=True, message_id="123")
+    sessions.record_delivery(context, menu, delivered)
+    assert not store.has_prompted_conversation(context.message.conversation)
+    menu = retry
+    sessions.record_delivery(context, menu, delivered)
+    assert store.has_prompted_conversation(context.message.conversation)
     assert menu.prompt is not None
     assert menu.prompt.choices[-1].label == "取消"
     stranger = replace(
@@ -213,8 +235,11 @@ async def test_team_confirmation_rechecks_permission_and_timeout(
     assert text is not None
     clock = [0.0]
     sessions = PortableQuerySessions(ttl_seconds=10, now=lambda: clock[0])
-    subscription_confirmation(
-        service, OutboundMessage.from_text(text), context, sessions
+    menu = subscription_confirmation(
+        service, OutboundMessage.from_text(text.text), context, sessions, text
+    )
+    sessions.record_delivery(
+        context, menu, SendResult(delivered=True, message_id="123")
     )
     if expired:
         clock[0] = 11
@@ -255,8 +280,15 @@ async def test_team_confirmation_preserves_a_subscription_added_while_waiting(
     )
     assert suggestion is not None
     sessions = PortableQuerySessions()
-    subscription_confirmation(
-        service, OutboundMessage.from_text(suggestion), context, sessions
+    menu = subscription_confirmation(
+        service,
+        OutboundMessage.from_text(suggestion.text),
+        context,
+        sessions,
+        suggestion,
+    )
+    sessions.record_delivery(
+        context, menu, SendResult(delivered=True, message_id="123")
     )
     manual_threshold = 9123
     store.upsert(

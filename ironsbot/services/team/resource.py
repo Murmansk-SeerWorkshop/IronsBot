@@ -29,6 +29,7 @@ from ironsbot.services.team.resource_subscriptions import (
     TeamResourceSubscriptionPrompt,
     TeamResourceSubscriptionTarget,
     TeamResourceSubscriptionUpdate,
+    TeamSubscriptionOffer,
     parse_team_resource_manage_command,
 )
 
@@ -154,7 +155,7 @@ class TeamResourceService:
         team_id: int,
         team_name: str,
         can_manage: bool,
-    ) -> str | None:
+    ) -> TeamSubscriptionOffer | None:
         if (
             not can_manage
             or not self.allows_target(
@@ -165,18 +166,24 @@ class TeamResourceService:
         ):
             return None
 
-        self._store.mark_conversation_prompted(
-            conversation=conversation,
-            team_id=team_id,
-            team_name=team_name,
-            prompted_by=actor,
-        )
         label = f"{team_name}（{team_id}）" if team_name else str(team_id)
-        return (
+        text = (
             f"本群可以订阅战队 {label} 的资源提醒。\n"
             "是否订阅这个战队？回复“是”或“y”订阅，回复“否”或“n”跳过。\n"
             "本群只提示一次；之后群主/管理员仍可发送"
             "“订阅战队123456”添加更多战队。"
+        )
+
+        return TeamSubscriptionOffer(
+            conversation, actor, team_id, team_name.strip(), text
+        )
+
+    def commit_offer(self, offer: TeamSubscriptionOffer) -> None:
+        self._store.mark_conversation_prompted(
+            conversation=offer.conversation,
+            team_id=offer.team_id,
+            team_name=offer.team_name,
+            prompted_by=offer.actor,
         )
 
     def subscriptions_message(self, target: TeamResourceSubscriptionTarget) -> str:

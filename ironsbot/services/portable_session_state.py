@@ -112,8 +112,13 @@ class PortableSessionState:
                 else None
             )
             self._pending[key] = replace(
-                pending, anchor_ids=anchor_ids, prompt_content=prompt_content
+                pending,
+                anchor_ids=anchor_ids,
+                prompt_content=prompt_content,
+                on_delivered=None,
             )
+            if pending.on_delivered is not None:
+                pending.on_delivered()
         else:
             self._pending[key] = replace(pending, anchor_ids=anchor_ids)
         _LOGGER.info(
