@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import csv
+import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -105,6 +106,7 @@ def _load_base_rows(table_name: str, output_path: Path) -> list[AliasRow]:
         return []
     try:
         base_rows = _fetch_upstream_pet_aliases()
+        source = UPSTREAM_PET_ALIASES_URL
         print(f"fetched upstream pet_aliases: {len(base_rows)} rows")
     except (OSError, TimeoutError, URLError) as exc:
         if not output_path.exists():
@@ -115,6 +117,10 @@ def _load_base_rows(table_name: str, output_path: Path) -> list[AliasRow]:
             file=sys.stderr,
         )
         base_rows = _read_alias_rows(output_path)
+        source = "repository snapshot: tables/pet_aliases.csv"
+    if output := os.environ.get("GITHUB_OUTPUT"):
+        with Path(output).open("a", encoding="utf-8") as stream:
+            print(f"pet_source={source}", file=stream)
     return base_rows
 
 
