@@ -377,13 +377,17 @@ async def _pool_change_images(
     images: SeerImageSource,
     items: tuple[NewContentItem, ...],
 ) -> dict[tuple[NewContentCategory, int], str | None]:
-    resources: dict[tuple[NewContentCategory, int], int] = {
-        (item.category, item.entity_id): pet_head_resource_id(item) for item in items
-    }
-    unique = dict.fromkeys(resources.values())
+    resources: dict[tuple[NewContentCategory, int], int] = {}
+    for item in items:
+        try:
+            resource = pet_head_resource_id(item)
+        except (TypeError, ValueError):
+            resource = 0
+        resources[item.category, item.entity_id] = resource
+    unique = dict.fromkeys(key for key in resources.values() if key > 0)
     results = await asyncio.gather(*(_pool_change_image(images, key) for key in unique))
     loaded = dict(zip(unique, results, strict=True))
-    return {key: loaded[resource] for key, resource in resources.items()}
+    return {key: loaded.get(resource) for key, resource in resources.items()}
 
 
 async def _pool_change_previews(
