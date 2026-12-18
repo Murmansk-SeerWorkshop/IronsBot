@@ -42,6 +42,30 @@ def visible_signature(item: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(visible, ensure_ascii=False).encode()).hexdigest()
 
 
+def complete_display_body(item: dict[str, Any]) -> bool:
+    """Require explicit nonempty text, not the parser's metadata fallback."""
+    modules = item.get("modules")
+    module = modules.get("module_dynamic") if isinstance(modules, dict) else None
+    if not isinstance(module, dict) or dynamic_body_hydration_reason(item) is not None:
+        return False
+    major = module.get("major")
+    major = major if isinstance(major, dict) else {}
+    opus = major.get("opus")
+    summary = opus.get("summary") if isinstance(opus, dict) else None
+    if isinstance(summary, dict) and summary.get("has_more"):
+        return False
+    fields = [summary, module.get("desc")]
+    for name in ("article", "archive"):
+        block = major.get(name)
+        if isinstance(block, dict):
+            fields.append(block.get("desc"))
+    for field in fields:
+        text = field.get("text") if isinstance(field, dict) else field
+        if isinstance(text, str) and text.strip():
+            return True
+    return False
+
+
 def complete_revision(item: dict[str, Any]) -> bool:
     modules = item.get("modules")
     if not isinstance(modules, dict):
@@ -74,18 +98,29 @@ def _complete_body(item: dict[str, Any], module: dict[str, Any]) -> bool:
     )
 
 
+def valid_pictures(pictures: object, url: str) -> bool:
+    return isinstance(pictures, list) and all(
+        isinstance(pic, dict) and isinstance(pic.get(url), str) and pic[url]
+        for pic in pictures
+    )
+
+
 def _complete_media(item: dict[str, Any], module: dict[str, Any]) -> bool:
     major = module.get("major")
     if not isinstance(major, dict):
         return item.get("type") in {"DYNAMIC_TYPE_WORD", "DYNAMIC_TYPE_FORWARD"}
     for name, field, url in (("draw", "items", "src"), ("opus", "pics", "url")):
+        # Opus responses can include a null placeholder for the legacy draw.
+        if (
+            name == "draw"
+            and major.get(name) is None
+            and isinstance(major.get("opus"), dict)
+        ):
+            continue
         if name in major:
             value = major[name]
             pictures = value.get(field) if isinstance(value, dict) else None
-            return isinstance(pictures, list) and all(
-                isinstance(pic, dict) and isinstance(pic.get(url), str) and pic[url]
-                for pic in pictures
-            )
+            return valid_pictures(pictures, url)
     return item.get("type") != "DYNAMIC_TYPE_DRAW"
 
 
