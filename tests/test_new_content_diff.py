@@ -382,12 +382,43 @@ def test_compact_field_and_display_only_replacement_arrow(
     arrow = '<span class="revision-arrow" aria-hidden="true"> → </span>'
     assert (arrow in html) is has_arrow
     if has_arrow:
-        deleted = "<del><span>50</span></del>"
-        inserted = "<ins><span>55</span></ins>"
+        deleted = '<span class="numeric-delete"><span>50</span></span>'
+        inserted = '<span class="numeric-insert"><span>55</span></span>'
         assert html.index(deleted) < html.index(arrow) < html.index(inserted)
     field = row.diff_fields[0]
     assert _version(field, old=True) == str(before)
     assert _version(field, old=False) == str(after)
+
+
+@pytest.mark.parametrize(
+    "before,after",
+    [
+        ("+1/+2", "+2/+1"),
+        ("+2/+2", "+2/+3"),
+        ("-2 ／ +1", "-2 ／ -1"),
+        ("+1/+2/+3", "+3/+2/+1"),
+    ],
+)
+def test_signed_stats_change_as_one_value(before: str, after: str) -> None:
+    old, new = "永久获得" + before, "永久获得" + after
+    fields, _ = present_field_changes(_item([_change(old, new)]))
+    field = fields[0]
+    assert [(part.kind, part.text) for part in field.fragments if part.numeric] == [
+        ("delete", before),
+        ("insert", after),
+    ]
+    assert _version(field, old=True) == old
+    assert _version(field, old=False) == new
+
+
+def test_unsigned_slashes_do_not_form_stat_groups() -> None:
+    fields, _ = present_field_changes(_item([_change("12/18，1/2", "12/19，1/3")]))
+    assert [part.text for part in fields[0].fragments if part.numeric] == [
+        "18",
+        "19",
+        "2",
+        "3",
+    ]
 
 
 def test_magician_parameters_are_one_complete_replacement() -> None:
@@ -456,8 +487,8 @@ def test_parameter_template_has_exactly_one_replacement_arrow() -> None:
     html = template.render(**document.templates)
     assert html.count('<span class="revision-arrow"') == 1
     bounded_text = vars(template.module)["bounded_text"]
-    assert f"<del>{bounded_text(before)}</del>" in html
-    assert f"<ins>{bounded_text(after)}</ins>" in html
+    assert f'<span class="numeric-delete">{bounded_text(before)}</span>' in html
+    assert f'<span class="numeric-insert">{bounded_text(after)}</span>' in html
 
 
 @pytest.mark.parametrize(
