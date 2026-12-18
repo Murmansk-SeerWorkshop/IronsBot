@@ -18,9 +18,6 @@ from ironsbot.config.loader import (
 )
 from ironsbot.integrations.docker.client import DockerClient
 from ironsbot.integrations.docker.deployment import STATE_FILE, boot_is_supervised
-from ironsbot.services.operations.docker_preflight import (
-    DockerStartupPreflightAction,
-)
 
 if TYPE_CHECKING:
     from ironsbot.config.models.operations import (
@@ -82,7 +79,7 @@ async def run_private_extensions_preflight(
     ).install()
 
 
-async def run_startup_preflight(settings: Settings) -> DockerStartupPreflightAction:
+async def run_startup_preflight(settings: Settings) -> None:
     try:
         async with asyncio.timeout(PRIVATE_EXTENSION_PREFLIGHT_TIMEOUT_SECONDS):
             await run_private_extensions_preflight(
@@ -91,7 +88,6 @@ async def run_startup_preflight(settings: Settings) -> DockerStartupPreflightAct
             )
     except TimeoutError:
         logger.warning("Private extension refresh timed out; using installed package")
-    return DockerStartupPreflightAction.CONTINUE
 
 
 def main() -> int:
@@ -103,8 +99,8 @@ def main() -> int:
     except (TOMLDecodeError, ValidationError, TypeError, ValueError) as error:
         sys.stderr.write(f"IronsBot 配置文件格式或字段错误：{error}\n")
         return MISSING_CONFIG_EXIT_CODE
-    action = asyncio.run(run_startup_preflight(settings))
-    return int(action)
+    asyncio.run(run_startup_preflight(settings))
+    return 0
 
 
 if __name__ == "__main__":  # pragma: no cover - exercised by the Docker entrypoint

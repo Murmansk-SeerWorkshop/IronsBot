@@ -103,23 +103,6 @@ class DockerGateway(Protocol):
         timeout_seconds: float,
     ) -> None: ...
 
-    async def container_uses_image(
-        self,
-        *,
-        container_name: str,
-        expected_image_id: str,
-        socket_path: str,
-        timeout_seconds: float,
-    ) -> bool: ...
-
-    async def remove_container(
-        self,
-        *,
-        container_id: str,
-        socket_path: str,
-        timeout_seconds: float,
-    ) -> None: ...
-
     async def remove_image_if_unused(
         self,
         *,
@@ -189,46 +172,6 @@ class DockerUpdateService:
         async with self._lock:
             result = await self._docker.check_update(self._request(container_name))
         return container_name, result
-
-    async def confirm_update_handoff(
-        self,
-        *,
-        previous_image_id: str,
-        expected_image_id: str,
-        updater_container_id: str,
-    ) -> bool:
-        """Allow the target to boot; the independent supervisor owns cleanup."""
-        del previous_image_id, updater_container_id
-
-        socket_path = str(self._config.docker_socket_path)
-        if not socket_path or not await self._docker.socket_exists(socket_path):
-            return False
-        async with self._lock:
-            return await self._docker.container_uses_image(
-                container_name=str(self._config.container_name),
-                expected_image_id=expected_image_id,
-                socket_path=socket_path,
-                timeout_seconds=float(self._config.timeout_seconds),
-            )
-
-    async def abandon_update_handoff(
-        self,
-        *,
-        updater_container_id: str,
-    ) -> None:
-        """Remove a failed one-shot updater before the current image boots."""
-
-        if not updater_container_id:
-            return
-        socket_path = str(self._config.docker_socket_path)
-        if not socket_path or not await self._docker.socket_exists(socket_path):
-            return
-        async with self._lock:
-            await self._docker.remove_container(
-                container_id=updater_container_id,
-                socket_path=socket_path,
-                timeout_seconds=float(self._config.timeout_seconds),
-            )
 
     def _request(self, container_name: str) -> DockerUpdateRequest:
         return DockerUpdateRequest(
