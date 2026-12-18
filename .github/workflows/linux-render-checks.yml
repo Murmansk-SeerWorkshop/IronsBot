@@ -1,6 +1,7 @@
 name: Linux render, media and deployment checks
 
 on:
+    workflow_dispatch:
     pull_request:
         branches: [main]
         paths:
@@ -34,7 +35,7 @@ permissions:
 jobs:
     linux:
         runs-on: ubuntu-latest
-        timeout-minutes: 15
+        timeout-minutes: 45
         steps:
             - uses: actions/checkout@v7
               with:
@@ -65,3 +66,11 @@ jobs:
                   if skipped:
                       raise SystemExit(f"Required Linux tests skipped: {skipped}")
                   PY
+            - name: Run full preflight without publishing
+              if: github.event_name == 'workflow_dispatch'
+              timeout-minutes: 30
+              run: |
+                  python scripts/check_version_sync.py
+                  uv run --no-sync pytest -q --tb=short -rs
+                  uv run --no-sync ruff check ironsbot tests packages/litehtml_core
+                  uv run --no-sync python scripts/check_repo.py --static
