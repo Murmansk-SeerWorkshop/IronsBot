@@ -12,6 +12,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
+from ironsbot.integrations.storage.bilibili_preferences import (
+    PREFERENCE_VERSION,
+    split_lottery_and_winning_preferences,
+    validate_preference_schema,
+)
 from ironsbot.integrations.storage.platform_state_copy import PlatformStateDataError
 from ironsbot.integrations.storage.platform_state_schema import (
     AI_IDENTITY_TABLES,
@@ -28,6 +33,7 @@ from ironsbot.integrations.storage.platform_state_schema import (
     table_exists,
 )
 from ironsbot.integrations.storage.sqlite import (
+    SqliteMigrationError,
     open_memory_sqlite_connection,
     open_sqlite_connection,
 )
@@ -61,7 +67,7 @@ _AI_NAMESPACES = frozenset({"ai_memory"})
 _AI_IDENTITY_NAMESPACES = _AI_NAMESPACES
 _IDENTITY_NAMESPACE_VERSIONS = {
     "ai_memory": 2,
-    "bilibili_preferences": 3,
+    "bilibili_preferences": PREFERENCE_VERSION,
     "lucky_skin_watch": 2,
     "player_bindings": 2,
     "player_query_limits": 2,
@@ -242,18 +248,25 @@ def migrate_platform_state_identities(  # noqa: PLR0913
         _temporary_path(paths.ai_memory),
     )
     try:
-        _build_targets(
-            paths,
-            temporary,
-            qq_official_account_id=qq_official_account_id,
-        )
-        _validate_target_files(temporary, expected)
-        apply_sqlite_bundle_changes(
-            tuple(
+        if _is_migrated(paths.qq_state):
+            _upgrade_marked_preferences(paths.qq_state, temporary[0], expected)
+            changes = (
+                SqliteBundleChange(
+                    paths.qq_state, temporary[0], backup.files[paths.qq_state]
+                ),
+            )
+        else:
+            _build_targets(
+                paths,
+                temporary,
+                qq_official_account_id=qq_official_account_id,
+            )
+            _validate_target_files(temporary, expected)
+            changes = tuple(
                 SqliteBundleChange(source, target, backup.files.get(source))
                 for source, target in zip(paths.targets, temporary, strict=True)
             )
-        )
+        apply_sqlite_bundle_changes(changes)
     finally:
         cleanup_sqlite_bundles(temporary)
     return PlatformStateMigrationResult(
@@ -271,7 +284,21 @@ def _preflight(
         _reject_principal_collisions(paths.qq_state)
         migrated = tuple(_is_migrated(path) for path in paths.targets)
         if all(migrated):
-            return True, _target_row_counts(paths)
+            counts = _target_row_counts(paths)
+            version = _namespace_versions(paths.qq_state).get("bilibili_preferences")
+            if version not in (3, 4, PREFERENCE_VERSION):
+                message = "Unknown Bilibili preference version"
+                raise PlatformStateMigrationError(message)
+            with closing(_read(paths.qq_state)) as source:
+                validate_preference_schema(source)
+                if version == PREFERENCE_VERSION:
+                    return True, counts
+                with closing(open_memory_sqlite_connection()) as preview:
+                    source.backup(preview)
+                    counts["bili_push_category_preferences"] += _finish_preferences(
+                        paths.qq_state, preview
+                    )
+            return False, counts
         if any(migrated):
             raise PlatformStateMigrationError.partial_target()
 
@@ -281,6 +308,8 @@ def _preflight(
             expected,
             qq_official_account_id=qq_official_account_id,
         )
+    except SqliteMigrationError as error:
+        raise PlatformStateMigrationError(str(error)) from error
     except sqlite3.Error as error:
         raise PlatformStateMigrationError.unreadable_source(
             source_root,
@@ -337,11 +366,47 @@ def _validate_in_memory(
             qq_official_account_id=qq_official_account_id,
         )
         _validate_target_counts(temporary, expected)
+        added = _finish_preferences(paths.qq_state, temporary[0])
+        if added:
+            expected["bili_push_category_preferences"] += added
     except (PlatformStateDataError, sqlite3.Error) as error:
         raise PlatformStateMigrationError(str(error)) from error
     finally:
         for connection in temporary:
             connection.close()
+
+
+def _upgrade_marked_preferences(
+    source: Path, temporary: Path, expected: dict[str, int]
+) -> None:
+    copy_sqlite_bundle(source, temporary)
+    with closing(open_sqlite_connection(temporary)) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        _finish_preferences(source, connection)
+        connection.execute(
+            "UPDATE ironsbot_schema_migrations SET version=?, updated_at=? "
+            "WHERE namespace='bilibili_preferences'",
+            (PREFERENCE_VERSION, datetime.now(timezone.utc).isoformat()),
+        )
+        for table, actual in _connection_counts(connection, QQ_IDENTITY_TABLES).items():
+            if actual != expected.get(table, 0):
+                raise PlatformStateMigrationError.row_count_mismatch(
+                    table, actual, expected.get(table, 0)
+                )
+    _prepare_target(temporary)
+
+
+def _finish_preferences(source: Path, target: sqlite3.Connection) -> int:
+    validate_preference_schema(target)
+    target.execute(
+        "CREATE INDEX IF NOT EXISTS idx_bili_push_preferences_uid "
+        "ON bili_push_preferences (uid, principal_kind, principal_id)"
+    )
+    if _namespace_versions(source).get("bilibili_preferences", 0) >= PREFERENCE_VERSION:
+        return 0
+    before = target.total_changes
+    split_lottery_and_winning_preferences(target)
+    return target.total_changes - before
 
 
 def _build_targets(
@@ -364,6 +429,7 @@ def _build_targets(
             connections,
             qq_official_account_id=qq_official_account_id,
         )
+        _finish_preferences(paths.qq_state, connections[0])
     except BaseException:
         for connection in connections:
             connection.rollback()
