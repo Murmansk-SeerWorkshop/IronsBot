@@ -663,7 +663,29 @@ async def test_cnb_is_not_used_for_success_or_missing_primary(
 
     assert len(urls) == (1 if primary_status == HTTP_OK else 2)
     assert all("cnb.cool" not in url for url in urls)
-    assert blob_requests == []
+    assert blob_requests == ["12001"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["missing", "match", "different"])
+async def test_head_primary_enforces_published_digest_when_known(mode: str) -> None:
+    digest = None if mode == "missing" else _git_blob(PNG_DATA)
+    body = _png("different") if mode == "different" else PNG_DATA
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, content=body))
+    async with httpx.AsyncClient(transport=transport) as client:
+        source = HttpSeerImageSource(
+            HttpClients(cache=client, origin=client),
+            asset_snapshot_getter=_asset_snapshot,
+            asset_blob_getter=lambda *_: digest,
+        )
+        request = source.prepare("pet_head", "12001", fallback=False)
+        if digest:
+            assert digest in request.identity
+        if mode == "different":
+            with pytest.raises(ImageSourceError):
+                await request.fetch()
+        else:
+            assert await request.fetch() == PNG_DATA
 
 
 @pytest.mark.asyncio
