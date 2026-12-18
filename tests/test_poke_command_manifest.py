@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -157,6 +158,33 @@ def test_invalid_metadata_schema_is_not_silently_ignored(tmp_path: Path) -> None
     )
     with pytest.raises(ValueError):
         generator._reviewed_introductions(path)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_generation_never_opens_runtime_state(
+    tmp_path: Path, monkeypatch: MonkeyPatch, *, legacy: bool
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("APP_CONFIG_PATH", "missing.toml")
+    path = tmp_path / "data/state/qq_state.sqlite"
+    if legacy:
+        path.parent.mkdir(parents=True)
+        with sqlite3.connect(path) as db:
+            db.execute("CREATE TABLE player_bindings(qq_user_id INTEGER)")
+        db.close()
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+
+    def forbidden(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("Catalog generation must not open SQLite")
+
+    monkeypatch.setattr(sqlite3, "connect", forbidden)
+    output = tmp_path / "manifest.json"
+    generator.main(output_path=output)
+    assert load_introductions(output)
+    assert {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == {
+        **before,
+        output: output.read_bytes(),
+    }
 
 
 def test_generated_file_cannot_overwrite_the_reviewed_source() -> None:

@@ -77,11 +77,10 @@ class SingleImageResult:
         return OutboundMessage((BinaryImagePart(self.data, "image/png"),))
 
 
-class SendpicService:
+class SendpicCommands:
     def __init__(
         self,
         config: SendpicBehaviorConfig,
-        provider: Callable[[str], ImageBackend],
         *,
         command_starts: tuple[str, ...],
     ) -> None:
@@ -102,10 +101,6 @@ class SendpicService:
             (),
             ignorecase=False,
         )
-        self._backends = {
-            kind: provider(kind)
-            for kind in {command.backend for command in self.commands}
-        }
 
     def parse_indexed(self, text: str) -> IndexedImageRequest | None:
         parsed = self._indexed_grammar(text.lstrip())
@@ -128,6 +123,21 @@ class SendpicService:
             for start in (self.command_starts if command.mode == "indexed" else ("",))
             for text in (command.command, *command.aliases)
         )
+
+
+class SendpicService(SendpicCommands):
+    def __init__(
+        self,
+        config: SendpicBehaviorConfig,
+        provider: Callable[[str], ImageBackend],
+        *,
+        command_starts: tuple[str, ...],
+    ) -> None:
+        super().__init__(config, command_starts=command_starts)
+        self._backends = {
+            kind: provider(kind)
+            for kind in {command.backend for command in self.commands}
+        }
 
     async def fetch_single(self, command: PicConfig) -> SingleImageResult:
         if command.mode != "single" or not command.image_file:
@@ -167,7 +177,7 @@ class SendpicService:
 
 
 def sendpic_command_contracts(
-    service: SendpicService,
+    service: SendpicCommands,
 ) -> tuple[CommandContract, ...]:
     """Describe exactly the configured image commands in the shared catalog."""
 
