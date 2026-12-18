@@ -20,6 +20,7 @@ from ironsbot.services.ai.intent import (
     format_action_template,
     is_action_allowed,
     is_ai_intent_allowed,
+    is_manual_request,
     reply_is_yes,
 )
 from ironsbot.services.ai.memory import AiMemoryTurn, trim_memory_chars
@@ -156,8 +157,13 @@ class AiService:
             return None
 
         for action in self._config.intent_actions.values():
-            if not self._action_matches(action, text, actor, conversation):
+            manual = is_manual_request(action, text)
+            if not self._action_matches(
+                action, text, actor, conversation, manual=manual
+            ):
                 continue
+            if manual:
+                return action
 
             completion = await self._complete(
                 build_intent_prompt(action, text),
@@ -239,11 +245,13 @@ class AiService:
         text: str,
         actor: ActorRef,
         conversation: ConversationRef,
+        *,
+        manual: bool = False,
     ) -> bool:
         return (
             action.enabled
             and is_action_allowed(self._features, actor, conversation, action)
-            and contains_any_keyword(text, action.keywords)
+            and (manual or contains_any_keyword(text, action.keywords))
             and not excluded_by_command(
                 text,
                 action,
