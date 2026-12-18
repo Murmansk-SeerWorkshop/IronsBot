@@ -411,7 +411,10 @@ class LuckySkinWindowService:
     async def send_daily_notifications(self) -> None:
         if not self.enabled:
             return
+        notice_day = self.day_key()
         for actor, configured in self._accounts.items():
+            if self.day_key() != notice_day:
+                return
             feature_enabled = self._features.actor_has_feature(
                 actor,
                 "lucky_skin_window",
@@ -428,11 +431,13 @@ class LuckySkinWindowService:
                     account.player_id,
                 )
                 message = "❌ 幸运橱窗数据暂时不可用，请稍后使用“橱窗”查询。"
+            if self.day_key() != notice_day:
+                return
             try:
                 await self._notification_sender.send_daily_notice(
                     actor,
                     message,
-                    day=self.day_key(),
+                    day=notice_day,
                 )
             except Exception as error:  # noqa: BLE001 - isolate recipient delivery
                 logger.warning(
@@ -459,7 +464,6 @@ class LuckySkinWindowService:
         background: bool,
     ) -> LuckySkinWindowResult:
         player_id = account.player_id
-        day = self.day_key()
         if cached := self._cached_result(player_id):
             return cached
 
@@ -473,14 +477,15 @@ class LuckySkinWindowService:
                 password=_required_password(account),
                 label="幸运橱窗",
             ) as game:
+                day = self.day_key()
                 skin_ids = await _fetch_skin_ids(
                     game,
                     timeout_seconds=self._config.timeout_seconds,
                     background=background,
                 )
-            day = self.day_key()
+            if day != self.day_key():
+                raise LuckySkinWindowError.packet_request_failed()
             self._prepare_day(day)
-            self._memory[player_id] = skin_ids
             persisted = self._cache.put_if_absent(
                 player_id=player_id,
                 skin_ids=skin_ids,
