@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import suppress
 from dataclasses import dataclass
 from math import ceil
 from time import monotonic
@@ -111,6 +112,7 @@ class PlayerRequestProtectionService:
         priority: HeadlessRequestPriority | None = None,
         timeout_seconds: float | None = None,
         semantic_request: SemanticRequest | None = None,
+        cancel_unshared: bool = False,
         _retry_after_background_failure: bool = True,
     ) -> T:
         is_superuser = actor is not None and self._features.is_actor_superuser(actor)
@@ -141,7 +143,12 @@ class PlayerRequestProtectionService:
                     self._promote(existing, request_priority)
                 await send_request_feedback(queued=False)
                 try:
-                    return cast("T", await asyncio.shield(existing.future))
+                    return cast(
+                        "T",
+                        await self._await_shared(
+                            existing, drain_on_cancel=cancel_unshared
+                        ),
+                    )
                 except Exception:
                     if (
                         joined_background
@@ -155,6 +162,7 @@ class PlayerRequestProtectionService:
                             background=False,
                             timeout_seconds=timeout_seconds,
                             semantic_request=semantic_request,
+                            cancel_unshared=cancel_unshared,
                             _retry_after_background_failure=False,
                         )
                     raise
@@ -197,7 +205,39 @@ class PlayerRequestProtectionService:
             self._execute(item),
             name=f"seer-player-request:{label}",
         )
-        return cast("T", await asyncio.shield(item.future))
+        if cancel_unshared and request_key is None:
+            return cast("T", await self._await_exclusive(item))
+        return cast(
+            "T", await self._await_shared(item, drain_on_cancel=cancel_unshared)
+        )
+
+    @staticmethod
+    async def _await_shared(item: _QueuedRequest, *, drain_on_cancel: bool) -> Any:
+        try:
+            return await asyncio.shield(item.future)
+        except asyncio.CancelledError:
+            # Keep quota ownership until the shared operation finishes, without
+            # cancelling the result another caller is waiting for.
+            if drain_on_cancel:
+                while not item.future.done():
+                    with suppress(asyncio.CancelledError):
+                        await asyncio.wait({item.future})
+                if not item.future.cancelled():
+                    item.future.exception()
+            raise
+
+    async def _await_exclusive(self, item: _QueuedRequest) -> Any:
+        try:
+            return await asyncio.shield(item.future)
+        except asyncio.CancelledError:
+            # An exclusive quota reservation must outlive its actual operation.
+            if item.task is not None and not item.task.done():
+                item.task.cancel()
+                await asyncio.gather(item.task, return_exceptions=True)
+                # Cancellation before _execute starts skips its finally block.
+                if item in self._active:
+                    self._active.remove(item)
+            raise
 
     async def on_headless_state_change(
         self,

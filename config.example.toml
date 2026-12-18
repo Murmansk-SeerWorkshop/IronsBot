@@ -1166,6 +1166,10 @@ allow_others_superuser_bound_shortcuts = false
 [seer.player.query_limits]
 # EN: Persistent daily budgets for live player-related queries, reset by Beijing date.
 # ZH: 玩家相关实时查询的每日额度，按北京时间自然日重置。
+# EN: Global rank ranges and scores share a separate daily budget using the
+# bound-default or unbound limit below. Only complete cache reads remain after exhaustion.
+# ZH: 全服榜单区间与分数共用独立日额度，按绑定状态沿用下方默认或未绑定上限。
+# 额度耗尽后仅查完整缓存；不占玩家资料额度。仅保留当天使用记录。
 enabled = true
 # EN: Total daily live queries for a user's current default player ID. Complete cache hits remain available after exhaustion.
 # ZH: 查询当前默认米米号实时数据的每日总次数；额度耗尽后仍可读取已有完整缓存。
