@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 from ironsbot.core.time import TZ_CN, clock_window_contains
@@ -28,7 +28,11 @@ def _matches_window(window: BiliCategoryWindow, timestamp: int, content: str) ->
         published = datetime.fromtimestamp(timestamp, tz=TZ_CN)
     except (OverflowError, OSError, ValueError):
         return False
-    weekday = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")[published.weekday()]
+    # Window times are normalized to HH:MM:SS; use the starting weekday.
+    start_day = published.date()
+    if window.start > window.end and published.time().isoformat() < window.end:
+        start_day -= timedelta(days=1)
+    weekday = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")[start_day.weekday()]
     return (
         weekday in window.weekdays
         and clock_window_contains(
