@@ -63,6 +63,7 @@ async def test_announced_short_outage_uses_original_subscription_once(
     await service.start()
     await service.game_logged_in(login)
     await service.game_stable(login, now)
+    await service.game_stable(login, now, START)
     send.assert_awaited_once()
     assert send.call_args.kwargs["subscription_key"] == "seer_maintenance_notice"
 

@@ -100,6 +100,7 @@ def build_push_recovery(  # noqa: PLR0913 - explicit application dependencies
         common.proactive_delivery.outbox,
         task_owner.create,
         notify=notify,
+        diagnostics=common.admin_notices.diagnostics,
         additional=monitor.delivery_recovery,
         validate=current,
         ready=monitor.service.live.ready if monitor.service.live is not None else None,

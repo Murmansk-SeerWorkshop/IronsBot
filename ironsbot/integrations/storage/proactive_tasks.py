@@ -18,7 +18,11 @@ from ironsbot.core.outbound import (
 from ironsbot.core.platform import ConversationRef, Platform
 from ironsbot.integrations.storage.frozen_message import freeze_message, thaw_message
 from ironsbot.integrations.storage.sqlite import SqliteDatabase
-from ironsbot.services.messaging.delivery_tasks import DeliveryIntent, StoredDelivery
+from ironsbot.services.messaging.delivery_tasks import (
+    DeliveryChange,
+    DeliveryIntent,
+    StoredDelivery,
+)
 
 if TYPE_CHECKING:
     import sqlite3
@@ -38,6 +42,12 @@ def decode_result(payload: str) -> SendResult:
         values["execution_identity"] = ExecutionIdentity(**identity)
     values["reply_anchor_ids"] = tuple(values.get("reply_anchor_ids", ()))
     return SendResult(**values)
+
+
+def _decode_target(payload: str) -> ConversationRef:
+    target = json.loads(payload)
+    target["platform"] = Platform(target["platform"])
+    return ConversationRef(**target)
 
 
 class SqliteProactiveTasks:
@@ -204,13 +214,17 @@ class SqliteProactiveTasks:
         with self.db.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
-                "SELECT attempts,max_attempts,delays FROM proactive_tasks "
+                "SELECT attempts,max_attempts,delays,"
+                " json_extract(intent,'$.caller_managed_retry') FROM proactive_tasks "
                 "WHERE id=? AND state='sending'",
                 (task_id,),
             ).fetchone()
             if row is None:
                 return
-            waiting = result.failure_kind is DeliveryFailureKind.TRANSPORT_UNAVAILABLE
+            waiting = (
+                not row[3]
+                and result.failure_kind is DeliveryFailureKind.TRANSPORT_UNAVAILABLE
+            )
             attempts = row[0] + (not waiting)
             state = "success" if result.delivered else "permanent"
             delay = 0.0
@@ -279,6 +293,7 @@ class SqliteProactiveTasks:
                 "SELECT id,target,message,intent,action,subscription,"
                 "max_attempts,delays "
                 "FROM proactive_tasks WHERE state IN ('pending','retry','waiting') "
+                "AND COALESCE(json_extract(intent,'$.caller_managed_retry'),0)=0 "
                 "AND next_at<=? AND expires>? ORDER BY created,position",
                 (time.time(), time.time()),
             ).fetchall()
@@ -286,12 +301,10 @@ class SqliteProactiveTasks:
         tasks = []
         for row in rows:
             try:
-                target = json.loads(row[1])
-                target["platform"] = Platform(target["platform"])
                 tasks.append(
                     StoredDelivery(
                         row[0],
-                        ConversationRef(**target),
+                        _decode_target(row[1]),
                         thaw_message(row[2], self.media_root),
                         DeliveryIntent(**json.loads(row[3])),
                         row[4],
@@ -346,16 +359,26 @@ class SqliteProactiveTasks:
                 ),
             )
 
-    def changes(self) -> dict[str, int]:
+    def changes(self) -> list[DeliveryChange]:
         with self.db.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             rows = db.execute(
-                "SELECT state,COUNT(*) FROM proactive_tasks "
+                "SELECT state,action,target,result FROM proactive_tasks "
                 "WHERE state!=reported AND action!='proactive recovery summary' "
                 "AND (state!='success' OR reported IN ('retry','waiting','uncertain')) "
-                "GROUP BY state"
+                "AND state NOT IN ('pending','sending','superseded') "
+                "ORDER BY state='success',created,position"
             ).fetchall()
+            changes = [
+                DeliveryChange(
+                    state,
+                    action,
+                    _decode_target(target),
+                    decode_result(result) if result else None,
+                )
+                for state, action, target, result in rows
+            ]
             db.execute(
                 "UPDATE proactive_tasks SET reported=state WHERE state!=reported"
             )
-        return dict(rows)
+        return changes
