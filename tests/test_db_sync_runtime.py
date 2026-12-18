@@ -205,6 +205,24 @@ def test_registration_defers_database_engine_creation() -> None:
     assert databases.get_engine("unit") is None
 
 
+def test_publication_notice_uses_registered_interval() -> None:
+    for enabled, minutes, expected in (
+        (True, 5, "每 5 分钟检查一次"),
+        (True, 15, "每 15 分钟检查一次"),
+        (False, 5, "手动同步已发布数据"),
+    ):
+        sync = DatabaseSync(DatabaseManager())
+        sync.register(
+            "seerapi", _seer_source().model_copy(update={"interval_minutes": minutes})
+        )
+        service = DataSyncService(_config(interval_enabled=enabled), sync)
+        text = service._format_manual_result(
+            {"seerapi": True}, downstream_publication_pending=True
+        )
+        assert expected in text
+        assert "最多" not in text
+
+
 def test_manual_sync_checks_remote_versions_before_action_selection(
     tmp_path: Path,
     monkeypatch: MonkeyPatch,
