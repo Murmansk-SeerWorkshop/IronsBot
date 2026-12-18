@@ -3,6 +3,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, cast
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -15,6 +16,10 @@ from ironsbot.core.platform import (
     ConversationRef,
     IncomingMessageRef,
     Platform,
+)
+from ironsbot.services.operations.headless_errors import (
+    DisconnectedError,
+    NotLoggedInError,
 )
 from ironsbot.services.portable_query_sessions import PortableQuerySessions
 from ironsbot.services.seer.player_id_resolver import PlayerIdResolver
@@ -309,6 +314,25 @@ async def test_team_service_adds_subscription_prompt_for_group_manager() -> None
 
     assert message.endswith("订阅提示")
     assert resource.offered
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [DisconnectedError(), NotLoggedInError()])
+async def test_team_disconnect_preserves_successful_results(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    service, headless, _ = _service()
+    query = AsyncMock(side_effect=[TeamInfo(), error])
+    monkeypatch.setattr(headless.game, "get_team_info", query)
+    message = await service.query(
+        (TEAM_ID, 234567, 345678),
+        TeamQueryActor(actor=_actor(), conversation=_group(), can_manage=True),
+    )
+    assert "战队ID：123456" in message
+    assert "战队 234567 暂时查不了" in message
+    assert "未继续查询的战队：345678" in message
+    assert message.endswith("订阅提示")
+    assert query.await_count == len((TEAM_ID, 234567))
 
 
 @pytest.mark.asyncio
