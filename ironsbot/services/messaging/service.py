@@ -26,6 +26,7 @@ from ironsbot.services.messaging.subscription_options import (
 from ironsbot.services.messaging.subscriptions import (
     ACTIVITY_LEAD_HOURS_PREFERENCE,
     BUILTIN_PUSH_OPTIONS,
+    CRON_TIME_PREFERENCE,
     PushSubscriptionOption,
 )
 
@@ -377,7 +378,12 @@ class MessagingService:
             eligible_conversations=self._eligible_conversations,
         )
         restricted = self._restricted_schedule_keys(conversation)
-        return [option for option in options if option.key not in restricted]
+        return [
+            option
+            for option in options
+            if option.preference_type != CRON_TIME_PREFERENCE
+            or option.key not in restricted
+        ]
 
     def update_push_time(
         self,
@@ -446,8 +452,6 @@ class MessagingService:
         scheduler: Scheduler,
         activity_service: ActivityService,
     ) -> None:
-        from .subscriptions import CRON_TIME_PREFERENCE
-
         if option.preference_type == CRON_TIME_PREFERENCE:
             await self.register_schedules(scheduler)
             return
