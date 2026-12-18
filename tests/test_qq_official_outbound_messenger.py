@@ -35,6 +35,9 @@ from ironsbot.integrations.qq_official.outbound_messenger import (
 from ironsbot.integrations.qq_official.recipient_state import (
     QQOfficialRecipientStateStore,
 )
+from ironsbot.integrations.qq_official.reply_sequences import (
+    QQOfficialReplySequenceAllocator,
+)
 from ironsbot.services.messaging.outbound_routing import PlatformOutboundMessenger
 from ironsbot.services.portable_reply import PortableReply
 from ironsbot.services.seer.query_result import QueryReply
@@ -183,6 +186,10 @@ async def test_proactive_delivery_respects_persisted_recipient_rejection(
     result = await messenger.send(GROUP, TEXT)
 
     assert result.error_code == "recipient_rejected"
+    expired = replace(
+        _reply(GROUP, "old"), reply_deadline=datetime(2000, 1, 1, tzinfo=UTC)
+    )
+    assert (await messenger.reply(expired, TEXT)).error_code == "recipient_rejected"
     assert result.failure_kind is DeliveryFailureKind.PERMANENT
     assert bot.calls == []
 
@@ -236,6 +243,10 @@ async def test_proactive_delivery_uses_only_the_selected_group_account() -> None
     assert messenger.capabilities_for(public_group).can_reply_to_event
     assert messenger.capabilities_for(local_group).can_send_proactively
     assert rejected.error_code == "account_not_selected"
+    expired = replace(
+        _reply(public_group, "old"), reply_deadline=datetime(2000, 1, 1, tzinfo=UTC)
+    )
+    assert (await messenger.reply(expired, TEXT)).error_code == "account_not_selected"
     assert delivered.delivered
     assert passive.delivered
     assert len(public_bot.calls) == 1
@@ -716,6 +727,24 @@ async def test_invalid_passive_reply_window_fails_before_transport(
 
     assert result.error_code == error_code
     assert bot.calls == []
+
+
+@pytest.mark.asyncio
+async def test_proactive_enabled_does_not_bypass_missing_deadline_or_capacity() -> None:
+    bot = _Bot()
+    messenger = QQOfficialOutboundMessenger(
+        {"app": True},
+        bot_provider=lambda _app_id: bot,
+        reply_sequences={
+            "app": QQOfficialReplySequenceAllocator(max_tracked_messages=1)
+        },
+    )
+    missing = await messenger.reply(ReplyContext(GROUP, "missing"), TEXT)
+    assert missing.error_code == "passive_reply_deadline_missing"
+    assert (await messenger.reply(_reply(GROUP, "first"), TEXT)).delivered
+    blocked = await messenger.reply(_reply(GROUP, "second"), TEXT)
+    assert blocked.error_code == "passive_reply_capacity_exceeded"
+    assert len(bot.calls) == 1
 
 
 @pytest.mark.asyncio
