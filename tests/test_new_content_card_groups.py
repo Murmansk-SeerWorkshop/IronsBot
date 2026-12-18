@@ -94,6 +94,12 @@ async def test_ambiguous_card_details_never_pick_the_first_parent() -> None:
         detail = await service.select(snapshot, item)
         assert detail is not None and not isinstance(detail, str)
         assert "普通ID：" not in detail.text and "觉醒ID：" not in detail.text
+    partial = _snapshot(cards[0], cards[-1])
+    assert len(partial.items) == 1
+    detail = await service.select(partial, partial.items[0])
+    assert detail is not None and not isinstance(detail, str)
+    assert "普通ID：" not in detail.text
+    assert "ID：7，" in detail.text and "ID：91，" in detail.text
 
 
 @pytest.mark.asyncio
