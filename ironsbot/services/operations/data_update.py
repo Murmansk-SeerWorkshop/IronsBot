@@ -49,10 +49,18 @@ class DataUpdate:
             else "未知"
         )
         if self.source == "seerapi":
+            season_line = ""
+            if self.after.season and self.after.season != self.before.season:
+                start, end = self.after.season
+                season_line = (
+                    f"巅峰赛季：{start.astimezone(TZ_CN):%Y-%m-%d %H:%M:%S}"
+                    f" 至 {end.astimezone(TZ_CN):%Y-%m-%d %H:%M:%S}（北京时间）\n"
+                )
             return (
                 "📢游戏配置已更新，可查询最新数据\n"
                 f"官方配置版本：{self.before.official_version}"
                 f" → {self.after.official_version}\n"
+                f"{season_line}"
                 f"数据生成时间：{timestamp}"
             )
         return f"📢别名数据已更新，可查询最新数据\n数据时间：{timestamp}"
