@@ -201,6 +201,11 @@ DOCKER_REGISTRY_TOKEN=private-image-pull-token
 check_on_startup = false
 ```
 
+这个开关只关闭自然启动时的镜像检查。只要 `[operations.restart]` 的
+`enabled = true` 且配置了重启时间，定时任务仍会先尝试更新镜像。
+更新失败时会尝试重启当前镜像，再失败才重启机器人进程。
+要同时停用定时维护，请将 `[operations.restart]` 的 `enabled` 设为 `false`。
+
 自然启动检查任务注册在数据同步之前；如果发现新镜像，独立部署监督进程会重建容器，
 本轮启动会被新容器替换。镜像通知会显示当前/最新镜像短号、北京时间构建时间，
 并在镜像带有 OCI revision label 时附上对应 Git commit 摘要。
