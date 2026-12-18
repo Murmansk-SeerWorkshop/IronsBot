@@ -1,6 +1,8 @@
 import sqlite3
 from pathlib import Path
 
+import pytest
+
 from ironsbot.config.models.seer import RankQueryConfig
 from ironsbot.core.platform import ActorRef, ConversationRef, Platform
 from ironsbot.integrations.storage.rank_display import SqliteRankDisplayStore
@@ -164,7 +166,20 @@ def test_rank_display_limit_merges_to_shared_group_by_latest_update(
         assert connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
 
 
-def test_v2_rank_display_migrates_to_principal_ownership(tmp_path: Path) -> None:
+def test_missing_preference_is_not_a_failed_read(tmp_path: Path) -> None:
+    path = tmp_path / "qq_state.sqlite"
+    store = SqliteRankDisplayStore(path)
+    assert store.get(_group()) is None
+    with sqlite3.connect(path) as connection:
+        connection.execute("DROP TABLE group_rank_display_limits")
+    with pytest.raises(sqlite3.OperationalError):
+        store.get(_group())
+
+
+@pytest.mark.parametrize("conflict", [False, True])
+def test_v2_rank_display_migrates_to_principal_ownership(
+    tmp_path: Path, *, conflict: bool
+) -> None:
     path = tmp_path / "qq_state.sqlite"
     with sqlite3.connect(path) as connection:
         connection.executescript(
@@ -204,6 +219,20 @@ def test_v2_rank_display_migrates_to_principal_ownership(tmp_path: Path) -> None
 
     store = SqliteRankDisplayStore(path)
 
+    if conflict:
+        with sqlite3.connect(path) as connection:
+            connection.execute(
+                "INSERT INTO group_rank_display_limits VALUES "
+                "('onebot','other','group','987654321',40,'old',"
+                "'onebot','','user','1234567890','')"
+            )
+        with pytest.raises(sqlite3.IntegrityError):
+            store.get(_group())
+        with sqlite3.connect(path) as connection:
+            assert connection.execute(
+                "SELECT display_limit FROM group_rank_display_limits ORDER BY 1"
+            ).fetchall() == [(40,), (50,)]
+        return
     assert store.get(_group()) == STORED_LIMIT
     with sqlite3.connect(path) as connection:
         assert connection.execute(
