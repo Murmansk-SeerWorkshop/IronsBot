@@ -325,6 +325,7 @@ class AiService:
             )
             return _Completion(error_reply=EMPTY_REPLY)
 
+        attempts = "；".join(result.attempts)
         logger.warning(
             "AI chat API failed: HTTP %s, %s",
             result.status_code,
@@ -342,7 +343,8 @@ class AiService:
                 f"HTTP：{result.status_code}\n"
                 f"提供商：{result.provider or '未知'}\n"
                 f"模型：{result.model or '未知'}\n"
-                "请检查对应 AI_KEY_<PROVIDER>、账户额度、模型名和网络连接。",
+                + (f"尝试记录：{attempts}\n" if attempts else "")
+                + "请检查对应 AI_KEY_<PROVIDER>、账户额度、模型名和网络连接。",
                 source_context,
             ),
         )
