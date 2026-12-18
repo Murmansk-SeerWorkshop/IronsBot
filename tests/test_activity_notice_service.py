@@ -1,6 +1,8 @@
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+import pytest
+
 from ironsbot.services.activity import offer_notice as notice
 from ironsbot.services.activity.models import ActivityInfo
 
@@ -65,3 +67,19 @@ def test_offer_blocks_filters_notice_text_without_network() -> None:
     assert len(blocks) == 1
     assert "审判天使" in blocks[0]
     assert "首周优惠截止至6月12日 10:00" in blocks[0]
+
+
+@pytest.mark.parametrize("prefix", ["1. ", "1．", "  1、"])
+def test_numbered_deadline_stays_in_its_activity(prefix: str) -> None:
+    activity = _activity()
+    detail = f"{prefix}首周优惠截止至6月12日 10:00"
+    for title in ("◇「审判天使」", "3. 审判天使"):
+        for other in (
+            "◇「其他活动」",
+            "4. 其他活动",
+            "4. 首周优惠礼包截止至6月11日 10:00",
+        ):
+            blocks = notice.offer_blocks(activity, f"{title}\n{detail}\n{other}")
+            assert len(blocks) == 1 and other not in blocks[0]
+            assert notice.offer_end_time(activity, blocks) == dt(2026, 6, 12, 10)
+            assert not notice.offer_blocks(activity, f"{title}\n{other}\n{detail}")
