@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock, Mock
 
@@ -15,7 +16,7 @@ from ironsbot.core.outbound import (
     SendResult,
     TextPart,
 )
-from ironsbot.core.platform import ConversationRef, Platform
+from ironsbot.core.platform import ActorRef, ConversationRef, Platform
 from ironsbot.integrations.storage.bilibili_delivery_ledger import (
     SqliteDynamicDeliveryLedger,
 )
@@ -25,8 +26,10 @@ from ironsbot.services.bilibili.delivery_ledger import StageMessenger
 from ironsbot.services.bilibili.delivery_recovery import BiliDeliveryRecovery
 from ironsbot.services.bilibili.outbound_delivery import BilibiliDynamicOutboundSender
 from ironsbot.services.bilibili.target_models import BiliPushTargets
+from ironsbot.services.messaging.admin_notice import AdminNoticeService
+from ironsbot.services.messaging.admin_notice_delivery import OutboundAdminNoticeSender
 from tests.test_bilibili_outbound_delivery import _item
-from tests.test_proactive_delivery import FakeMessenger, _delivery
+from tests.test_proactive_delivery import FakeFeatures, FakeMessenger, _delivery
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -183,6 +186,87 @@ async def test_dynamic_fast_group_reaches_image_while_other_link_waits(
     ledger.recover()
     await sender.send(item, int(time.time()), 1310714247, targets, resume=True)
     assert len(messenger.calls) == count
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", ["before", "success", "uncertain"])
+async def test_terminal_notice_recovers_without_replaying_dynamic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, boundary: str
+) -> None:
+    messenger = FakeMessenger(
+        scripted_results=[
+            SendResult(delivered=True, message_id="link"),
+            SendResult(
+                delivered=False,
+                error_code="rejected",
+                failure_kind=DeliveryFailureKind.PERMANENT,
+            ),
+        ]
+    )
+    if boundary == "uncertain":
+        messenger.scripted_results.append(
+            SendResult(
+                delivered=False,
+                error_code="timeout",
+                failure_kind=DeliveryFailureKind.UNCERTAIN,
+            )
+        )
+    features = Mock()
+    features.private_admin_notice_actors.return_value = (
+        ActorRef(Platform.ONEBOT, "200"),
+    )
+    targets = BiliPushTargets([TARGET], [], [], [])
+    routes = Mock()
+    routes.push_targets_for_dynamic.return_value = targets
+    path = tmp_path / "delivery.sqlite"
+
+    def sender() -> BilibiliDynamicOutboundSender:
+        delivery, _, subscriptions = _delivery(
+            messenger=messenger,
+            features=FakeFeatures(
+                enabled_actors={(ActorRef(Platform.ONEBOT, "200"), "admin_notice")}
+            ),
+        )
+        tasks = SqliteProactiveTasks(tmp_path / "tasks.sqlite")
+        tasks.recover()
+        delivery = replace(delivery, outbox=tasks)
+        return BilibiliDynamicOutboundSender(
+            delivery,
+            cast("Any", subscriptions),
+            ledger=SqliteDynamicDeliveryLedger(path),
+            admin_notices=AdminNoticeService(
+                features, OutboundAdminNoticeSender(delivery)
+            ),
+        )
+
+    original = AdminNoticeService.send_private_to_superusers
+
+    async def interrupt(service: AdminNoticeService, *args: Any, **kwargs: Any) -> None:
+        if boundary != "before":
+            await original(service, *args, **kwargs)
+        raise asyncio.CancelledError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AdminNoticeService, "send_private_to_superusers", interrupt)
+        with pytest.raises(asyncio.CancelledError):
+            await sender().send(
+                _item(include_image=False), int(time.time()), 123, targets
+            )
+
+    # A hard stop can leave a stale queue row even after the last receipt.
+    with SqliteDatabase(path).connect() as db:
+        db.execute("UPDATE conversation_queue SET state='running'")
+    restarted = sender()
+    recovery = BiliDeliveryRecovery(restarted, routes)
+    await recovery()
+    await recovery("reconnected")
+    assert [target for target, _ in messenger.calls] == [
+        TARGET,
+        TARGET,
+        ConversationRef(Platform.ONEBOT, "private", "200"),
+    ]
+    assert restarted.ledger is not None
+    assert not restarted.ledger.pending()
 
 
 def prepare(path: Path) -> SqliteDynamicDeliveryLedger:
