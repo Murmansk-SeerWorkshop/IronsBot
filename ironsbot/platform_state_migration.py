@@ -164,12 +164,15 @@ def _reject_principal_collisions(path: Path) -> None:
                 key for key in primary if key not in {"principal_kind", "principal_id"}
             ]
             columns = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
-            actor = not any(row[1] == "conversation_platform" for row in target)
-            owner = "actor" if actor else "conversation"
+            # Mention rows retain the actor in the target key, but their owner
+            # is the source conversation, just like the parent subscription.
+            owner = "conversation" if "conversation_platform" in columns else "actor"
             if "principal_kind" in columns or f"{owner}_account_id" not in columns:
                 continue
             keys = ", ".join((f"{owner}_id", *dimensions))
-            group_filter = "" if actor else " AND conversation_kind = 'group'"
+            group_filter = (
+                "" if owner == "actor" else " AND conversation_kind = 'group'"
+            )
             rows = db.execute(
                 f"SELECT group_concat(rowid) FROM {table} "
                 f"WHERE {owner}_platform = 'onebot'{group_filter} "
