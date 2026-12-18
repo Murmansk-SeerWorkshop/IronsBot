@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 
 from ironsbot.core.commands import (
     command_text_matches,
+    normalize_command_text,
 )
 
 if TYPE_CHECKING:
@@ -22,6 +23,26 @@ class TemplateContext(dict[str, str]):
 
 def contains_any_keyword(text: str, keywords: list[str]) -> bool:
     return command_text_matches(text, keywords)
+
+
+_MANUAL_REQUEST = re.compile(
+    r"(?:请问|麻烦你?|请|能不能|可以|谁能|谁有|有没有|有)?"
+    r"(?!我(?:分享|发|提供|给))"
+    r"(?:给我|帮我|我)?(?:想要?|需要|要|求|求个|来|找|分享|发|给|提供|看看?)?"
+    r"(?:给我|我)?(?:一下|下)?(?:一个|一份|个|份)?"
+    r"(?:赛尔号)?(?:火火)?手册(?:的)?(?:下载)?(?:链接|地址|入口|网址)?"
+    r"(?:在哪[里儿]?|怎么(?:下载|打开|看)|发(?:给我|一下|下)|给我)?"
+    r"(?:可以吗|谢谢|吗|嘛|呀|啊|呢|吧)?[。？！?!]*"
+)
+
+
+def is_manual_request(action: AiIntentAction, text: str) -> bool:
+    return (
+        action.action == "promotion"
+        and action.promotion == "fire_manual"
+        and contains_any_keyword("手册", action.keywords)
+        and _MANUAL_REQUEST.fullmatch(normalize_command_text(text)) is not None
+    )
 
 
 def excluded_by_command(
