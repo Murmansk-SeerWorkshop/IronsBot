@@ -104,6 +104,43 @@ def test_ai_memory_keeps_official_platform_identity_opaque(tmp_path: Path) -> No
     ]
 
 
+def test_onebot_memory_follows_qq_across_bots_but_not_unlinked_openids(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "memory.sqlite"
+    writer = SqliteAiMemoryStore(
+        path, principal_for=IdentityPrincipalService().actor_principal
+    )
+    sender = ActorRef(Platform.ONEBOT, ACTOR.id, account_id="10001")
+    group = ConversationRef(
+        Platform.ONEBOT, "group", CONVERSATION.id, account_id="10001"
+    )
+    asyncio.run(writer.append(AiMemoryTurn(sender, "first", group, "prompt", "reply")))
+
+    reader = SqliteAiMemoryStore(
+        path, principal_for=IdentityPrincipalService().actor_principal
+    )
+
+    def history(actor: ActorRef, current: str = "second") -> list[dict[str, str]]:
+        return asyncio.run(
+            reader.load(
+                actor=actor,
+                current_session_key=current,
+                exclude_current_session=True,
+                limit=2,
+            )
+        )
+
+    same_user = ActorRef(Platform.ONEBOT, ACTOR.id, account_id="10002")
+    assert history(same_user) == [
+        {"role": "user", "content": "prompt"},
+        {"role": "assistant", "content": "reply"},
+    ]
+    assert history(same_user, "first") == []
+    assert history(ActorRef(Platform.ONEBOT, "124", account_id="10002")) == []
+    assert history(ActorRef(Platform.QQ_OFFICIAL, ACTOR.id, account_id="app")) == []
+
+
 def test_ai_memory_is_shared_by_union_principal_across_apps(tmp_path: Path) -> None:
     principals = IdentityPrincipalService()
     store = SqliteAiMemoryStore(
