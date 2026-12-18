@@ -692,7 +692,10 @@ async def test_old_cache_metadata_refresh_is_one_position_and_budgeted(
         queried=True,
         fetched_at=stamp,
     )
-    service._confirmed.save((PLAYER, 45965, 1), result, stamp)
+    cycle = 45965, 1
+    service._confirmed.save(
+        (PLAYER, *cycle, cache.revisions.current(cycle)), result, stamp
+    )
     selected = await service.fetch_somua_summary(
         cast("Any", object()), PLAYER, score=SCORE, anchor_only=anchor_only
     )
