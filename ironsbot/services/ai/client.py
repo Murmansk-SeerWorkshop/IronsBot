@@ -9,7 +9,9 @@ if TYPE_CHECKING:
 
 
 class AiRequestTimeoutError(TimeoutError):
-    pass
+    def __init__(self, *, attempts: tuple[str, ...] = ()) -> None:
+        super().__init__()
+        self.attempts = attempts
 
 
 class AiCompletionClient(Protocol):
