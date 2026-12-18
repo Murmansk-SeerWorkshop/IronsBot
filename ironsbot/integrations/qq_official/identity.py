@@ -82,6 +82,7 @@ def qq_official_incoming_message(
         direct_mentions=direct_mentions,
         group_role=group_role,
         reply_to_id=_reply_reference(event, raw),
+        reply_to_is_receipt=_explicit_receipt(event, raw) is not None,
         reply_reference_ids=_reply_references(event, raw),
         quoted_content=_quoted_content(event, raw),
         sequence=_message_sequence(raw),
@@ -242,7 +243,7 @@ def _official_union_identity(
     return OfficialUnionIdentity(union_openid, union_user_account)
 
 
-def _reply_reference(
+def _explicit_receipt(
     event: InboundEvent,
     raw: Mapping[str, object],
 ) -> str | None:
@@ -253,6 +254,14 @@ def _reply_reference(
         message_id = reference.get("message_id")
         if isinstance(message_id, str) and message_id.strip():
             return message_id
+    return None
+
+
+def _reply_reference(event: InboundEvent, raw: Mapping[str, object]) -> str | None:
+    if event.message_type != MSG_TYPE_QUOTE:
+        return None
+    if receipt := _explicit_receipt(event, raw):
+        return receipt
     if reference := _scene_value(raw, "ref_msg_idx"):
         return reference
     elements = raw.get("msg_elements")
