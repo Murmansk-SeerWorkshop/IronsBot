@@ -225,6 +225,9 @@
           {% endif %}
         {% else %}
           <div class="item{% if not item.image and not item.image_notice %} no-image{% endif %}{% if item.skill %} skill-item{% endif %}{% if item.preview %} preview{% endif %}">
+            {% set group_name = item.name %}
+            {% for item in ([item, item.awakened] if item.awakened else [item]) %}
+            {% if not loop.first %}<div style="border-top:1px solid #32516d;margin:10px 0"></div>{% endif %}
             <div class="item-heading">
             <div class="key">{{ item.code }}</div>
             {% if item.image or item.image_notice %}
@@ -238,10 +241,13 @@
             {% endif %}
             <div class="content">
               <div class="content-main">
+                {% if loop.first or item.name != group_name %}
                 <div class="item-name">{{ bounded_text(item.name) }}{% if item.change_label %}<span class="change-label">{{ item.change_label }}</span>{% endif %}{% if item.related_pets %}<span class="skill-owner">关联精灵：{{ bounded_text(item.related_pets) }}</span>{% endif %}</div>
+                {% endif %}
                 {% if not item.preview and (item.metadata or (item.type_icon and not item.skill) or item.gender_icon) %}
                   <div class="metadata">
                     {{ bounded_text(item.metadata) }}
+                    {% if not loop.first and item.name == group_name %}<span class="change-label">{{ item.change_label }}</span>{% endif %}
                     {% if item.type_icon and not item.skill %}
                       <span>|</span><img class="metadata-icon" src="{{ item.type_icon }}">{{ item.type_name }}
                     {% endif %}
@@ -328,6 +334,7 @@
             {% endif %}
             </div>
             {% endif %}
+            {% endfor %}
           </div>
         {% endif %}
       {% endfor %}

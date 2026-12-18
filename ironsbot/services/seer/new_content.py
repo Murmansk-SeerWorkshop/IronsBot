@@ -143,6 +143,52 @@ class NewContentItem:
     sort_value: int
     payload: dict[str, Any]
     change_kind: Literal["added", "modified"] = "added"
+    grouped_card: bool = False
+    awakened: NewContentItem | None = None
+
+    @property
+    def card_variant(self) -> str:
+        if self.category != "autocard_card":
+            return ""
+        value = self.payload.get("compose")
+        return {0: "普通", 1: "觉醒"}.get(value, "") if type(value) is int else ""
+
+
+def _weekly_card_order(
+    items: list[NewContentItem], *, group: bool
+) -> tuple[NewContentItem, ...]:
+    cards = sorted(
+        (item for item in items if item.category == "autocard_card"),
+        key=lambda item: item.entity_id,
+    )
+    if not cards:
+        return tuple(items)
+    # Pair only explicit, unique links between changed cards. Never add unchanged facts.
+    targets: dict[int, list[int]] = {}
+    awakened = {card.entity_id: card for card in cards if card.card_variant == "觉醒"}
+    for card in cards:
+        target = card.payload.get("composeTo")
+        if (
+            group
+            and card.card_variant == "普通"
+            and type(target) is int
+            and target in awakened
+        ):
+            targets.setdefault(target, []).append(card.entity_id)
+    pairs = {
+        ids[0]: awakened[target] for target, ids in targets.items() if len(ids) == 1
+    }
+    nested = {card.entity_id for card in pairs.values()}
+    ordered = iter(
+        replace(card, grouped_card=group, awakened=pairs.get(card.entity_id))
+        for card in cards
+        if card.entity_id not in nested
+    )
+    return tuple(
+        next(ordered) if item.category == "autocard_card" else item
+        for item in items
+        if item.category != "autocard_card" or item.entity_id not in nested
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -277,6 +323,9 @@ def format_new_content_category_count(
 ) -> str:
     """Show additions and corrections separately in weekly category menus."""
 
+    companions = tuple(item.awakened for item in items if item.awakened)
+    groups = f"{len(items)} 组｜" if companions else ""
+    items += companions
     added = sum(item.change_kind == "added" for item in items)
     modified = sum(item.change_kind == "modified" for item in items)
     parts = []
@@ -284,7 +333,7 @@ def format_new_content_category_count(
         parts.append(f"{added} 项新增")
     if modified:
         parts.append(f"{modified} 项修改")
-    return "｜".join(parts) or "0 项"
+    return groups + "｜".join(parts) or "0 项"
 
 
 class NewContentService:
@@ -295,14 +344,16 @@ class NewContentService:
         repository: NewContentRepository,
         *,
         now: Callable[[], datetime] | None = None,
+        group_awakened_cards: bool = True,
     ) -> None:
         self._repository = repository
+        self._group_awakened_cards = group_awakened_cards
         self._now = now or (lambda: datetime.now(timezone.utc))
 
     def snapshot(self) -> NewContentSnapshot:
         try:
             index = self._repository.load()
-            snapshot = _snapshot_from_index(index)
+            snapshot = _snapshot_from_index(index, group=self._group_awakened_cards)
             if index.cycle_kind == "maintenance":
                 return self._maintenance_snapshot(index, snapshot)
             if index.cycle_start and index.cycle_end:
@@ -405,6 +456,12 @@ def format_new_content_item_description(item: NewContentItem) -> str:  # noqa: P
     if item.category == "skill":
         names = format_new_content_skill_owner_names(item.payload.get("pets"))
         return f"{change}｜{item.entity_id}{f'｜{names}' if names else ''}"
+    if item.awakened:
+        other = item.awakened
+        label = "修改" if other.change_kind == "modified" else "新增"
+        return f"普通 {item.entity_id} {change}｜觉醒 {other.entity_id} {label}"
+    if item.card_variant:
+        return f"{change}｜{item.entity_id}｜{item.card_variant}"
     if item.category in {"autocard_card", "autocard_role"}:
         kind = "角色" if item.category == "autocard_role" else "卡牌"
         return f"{change}｜{item.entity_id}｜{kind}"
@@ -469,7 +526,9 @@ def _format_peak_master_cost(value: object) -> str:
     return f"{require_int(value, field='peak_master_pool.cost')} 点"
 
 
-def _snapshot_from_index(index: NewContentIndex) -> NewContentSnapshot:
+def _snapshot_from_index(
+    index: NewContentIndex, *, group: bool = True
+) -> NewContentSnapshot:
     items: list[NewContentItem] = []
     for row in index.items:
         category = row.category
@@ -512,7 +571,7 @@ def _snapshot_from_index(index: NewContentIndex) -> NewContentSnapshot:
             if index.cycle_start
             else index.weekly_cycle
         ),
-        items=tuple(items),
+        items=_weekly_card_order(items, group=group),
         category_states=tuple(category_states),
         source_weekly_cycle=index.weekly_cycle,
         cycle_start=index.cycle_start,
