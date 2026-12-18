@@ -19,7 +19,7 @@ sys.meta_path.insert(0, RejectFramework())
 """
 
 
-def test_generator_bootstrap_uses_shared_ingress_without_native_registration(
+def test_bootstrap_matches_offline_catalog_without_native_registration(
     tmp_path: Path,
 ) -> None:
     config_path = tmp_path / "bootstrap.toml"
@@ -99,9 +99,12 @@ os.environ["TZ"] = "UTC"
 if hasattr(time, "tzset"):
     time.tzset()
 before = os.getcwd(), os.environ.get("APP_CONFIG_PATH"), time.tzname
-assert _command_ids()
+offline_ids = _command_ids()
 assert os.environ["TZ"] == "UTC"
 assert before == (os.getcwd(), os.environ.get("APP_CONFIG_PATH"), time.tzname)
+from ironsbot.app.bootstrap import bootstrap
+application = bootstrap()
+assert offline_ids == tuple(sorted(application.resources.commands.command_ids))
 assert render_resources_checked
 assert not any(name.startswith("nonebot.") for name in sys.modules)
 print("SHARED_INGRESS_OK")

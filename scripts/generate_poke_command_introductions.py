@@ -5,14 +5,10 @@
 from __future__ import annotations
 
 import json
-import os
 import sys
-import time
 from argparse import ArgumentParser
-from contextlib import chdir
 from datetime import datetime
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -27,22 +23,80 @@ if str(ROOT) not in sys.path:
 
 
 def _command_ids() -> tuple[str, ...]:
-    previous = {key: os.environ.get(key) for key in ("APP_CONFIG_PATH", "TZ")}
-    with TemporaryDirectory() as directory, chdir(directory):
-        os.environ["APP_CONFIG_PATH"] = str(ROOT / "config.example.toml")
-        try:
-            from ironsbot.app.bootstrap import bootstrap
+    """Build public command metadata without application startup or state stores."""
+    from ironsbot.config.loader import load_settings
+    from ironsbot.services.about import about_command_contracts
+    from ironsbot.services.activity.command_contracts import activity_command_contracts
+    from ironsbot.services.ai.command_contracts import (
+        ai_chat_command_contracts,
+        ai_intent_command_contracts,
+    )
+    from ironsbot.services.bilibili.command_contracts import bilibili_command_contracts
+    from ironsbot.services.help_commands import help_command_contracts
+    from ironsbot.services.messaging.command_contracts import (
+        messaging_command_contracts,
+    )
+    from ironsbot.services.messaging.meeting import meeting_command_contracts
+    from ironsbot.services.messaging.sendpic import (
+        SendpicCommands,
+        sendpic_command_contracts,
+    )
+    from ironsbot.services.messaging.topic_commands import topic_command_contracts
+    from ironsbot.services.official_identity_info import (
+        official_identity_info_command_contracts,
+    )
+    from ironsbot.services.operations.data_sync_commands import (
+        data_sync_command_contracts,
+    )
+    from ironsbot.services.operations.docker_commands import docker_command_contracts
+    from ironsbot.services.operations.server_status_commands import (
+        server_status_command_contracts,
+    )
+    from ironsbot.services.pet_config_commands import pet_config_command_contracts
+    from ironsbot.services.seer.command_contracts import seer_command_contracts
+    from ironsbot.services.seer.lucky_skin_commands import (
+        lucky_skin_window_command_contracts,
+    )
+    from ironsbot.services.seer.player_id_resolver import PlayerIdResolver
+    from ironsbot.services.seer.rank_command_contracts import (
+        rank_help_command_contracts,
+    )
+    from ironsbot.services.team.resource_commands import team_resource_command_contracts
 
-            application = bootstrap()
-            return tuple(sorted(application.resources.commands.command_ids))
-        finally:
-            for key, value in previous.items():
-                if value is None:
-                    os.environ.pop(key, None)
-                else:
-                    os.environ[key] = value
-            if (tzset := getattr(time, "tzset", None)) is not None:
-                tzset()
+    settings = load_settings(ROOT / "config.example.toml", env={})
+    pictures = SendpicCommands(
+        settings.messaging.sendpic, command_starts=tuple(settings.bot.command_start)
+    )
+    # Matchers are never executed while collecting contract IDs.
+    resolver = PlayerIdResolver(lambda *_: None, lambda _: None)
+    team = settings.seer.team_resource
+    contracts = (
+        *about_command_contracts(),
+        *official_identity_info_command_contracts(),
+        *help_command_contracts(),
+        *activity_command_contracts(),
+        *ai_chat_command_contracts(enabled=settings.ai.enabled),
+        *ai_intent_command_contracts(settings),
+        *bilibili_command_contracts(),
+        *messaging_command_contracts(settings.messaging),
+        *topic_command_contracts(),
+        *meeting_command_contracts(tuple(settings.messaging.meeting.commands)),
+        *sendpic_command_contracts(pictures),
+        *data_sync_command_contracts(),
+        *docker_command_contracts(),
+        *server_status_command_contracts(),
+        *pet_config_command_contracts(
+            enabled=settings.pet_config.enabled,
+            image_commands=pictures.exact_command_texts,
+        ),
+        *seer_command_contracts(resolver, image_commands=pictures.exact_command_texts),
+        *lucky_skin_window_command_contracts(resolver.has_reference_choices),
+        *rank_help_command_contracts(resolver),
+        *team_resource_command_contracts(
+            enabled=team.enabled, query_commands=tuple(team.commands)
+        ),
+    )
+    return tuple(sorted(contract.id for contract in contracts))
 
 
 def _reviewed_introductions(path: Path) -> dict[str, str]:
