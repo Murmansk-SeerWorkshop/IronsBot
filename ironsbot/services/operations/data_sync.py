@@ -266,8 +266,15 @@ class DataSyncService:
         )
         downstream_notice = (
             "\napi-data 发布后会自动派发下游 SeerAPI 构建；"
-            "新数据库发布后，机器人会在最多 5 分钟内热同步。"
+            + self._publication_sync_hint()
             if downstream_publication_pending
             else ""
         )
         return f"{title}{status_extra}{downstream_notice}"
+
+    def _publication_sync_hint(self) -> str:
+        if self._config.interval_enabled:
+            for name, minutes, _ in self._backend.schedules():
+                if name == "seerapi":
+                    return f"机器人每 {minutes} 分钟检查一次已发布的数据库。"
+        return "未启用 SeerAPI 定时同步，请在新数据库发布后手动同步已发布数据。"
