@@ -69,6 +69,32 @@ def test_offline_conflicts_report_all_tables_before_any_writes(
     assert path.read_bytes() == before
 
 
+def test_mention_collision_uses_source_group_not_mentioned_actor(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "state.sqlite"
+    _execute(
+        path,
+        (
+            "CREATE TABLE team_resource_subscription_mentions("
+            "conversation_platform,conversation_account_id,conversation_kind,conversation_id,"
+            "team_id,actor_platform,actor_account_id,actor_kind,actor_id,actor_scope_id)",
+            "INSERT INTO team_resource_subscription_mentions VALUES "
+            "('onebot','a','group','1001',1,'onebot','','user','42',''),"
+            "('onebot','b','group','1002',1,'onebot','','user','42','')",
+        ),
+    )
+    migration._reject_principal_collisions(path)
+    _execute(
+        path, ("UPDATE team_resource_subscription_mentions SET conversation_id='1001'",)
+    )
+    with pytest.raises(
+        PlatformStateMigrationError,
+        match="team_resource_subscription_mentions: rowid=1,2",
+    ):
+        migration._reject_principal_collisions(path)
+
+
 def test_principal_preflight_preserves_distinct_business_keys(tmp_path: Path) -> None:
     path = tmp_path / "state.sqlite"
     _execute(
