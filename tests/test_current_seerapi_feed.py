@@ -102,7 +102,9 @@ async def test_official_feed_cache_failures_and_recovery(  # noqa: PLR0915
     state["content"] = source.read_bytes()
     state["digest"] = hashlib.sha256(state["content"]).hexdigest()
     assert await sync.sync_database("seerapi")
-    assert database.render_asset_snapshot().manifest_revision == "assets-v2"
+    snapshot = database.render_asset_snapshot()
+    assert snapshot is not None
+    assert snapshot.manifest_revision == "assets-v2"
     assert Path(config.local_path).read_bytes() == state["content"]
     manager.close()
     Path(config.local_path).write_bytes(b"tampered")
