@@ -180,6 +180,11 @@ async def _restore_name(
     if response.status_code == HTTP_CONFLICT and pending:
         # A timed-out create can claim the name after the first inspection.
         replacement = await _resolve_uncertain_create(client, pending)
+        for delay in (0.1, 0.25, 0.5, 1.0):
+            if replacement:
+                break
+            await asyncio.sleep(delay)
+            replacement = await _resolve_uncertain_create(client, pending)
         if replacement:
             await docker_post(
                 client, f"/containers/{replacement}/stop", params={"t": 10}
