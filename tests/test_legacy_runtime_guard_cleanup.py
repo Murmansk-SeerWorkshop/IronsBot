@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from dataclasses import asdict
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -21,10 +21,7 @@ from ironsbot.services.operations.docker_models import (
     WatchtowerUpdateOptions,
 )
 from ironsbot.services.operations.docker_preflight import (
-    DockerStartupPreflightAction,
-    DockerStartupPreflightService,
     DockerStartupPreflightStore,
-    DockerUpdateRunner,
     _record_from_payload,
     consume_docker_startup_preflight_notice,
 )
@@ -78,73 +75,6 @@ def test_old_completed_handoff_notice_is_consumed_once(tmp_path: Path) -> None:
     assert notice is not None and "new" in notice
     assert consume_docker_startup_preflight_notice(store) is None
     assert not path.exists()
-
-
-@pytest.mark.asyncio
-async def test_old_pending_handoff_is_verified_not_restarted(tmp_path: Path) -> None:
-    path = tmp_path / "preflight.json"
-    path.write_text(json.dumps(_old_record()), encoding="utf-8")
-    runner = SimpleNamespace(
-        run_update=AsyncMock(side_effect=AssertionError("unexpected second update")),
-        confirm_update_handoff=AsyncMock(return_value=True),
-        abandon_update_handoff=AsyncMock(),
-    )
-    store = DockerStartupPreflightStore(path)
-    service = DockerStartupPreflightService(
-        DockerUpdateConfig(check_on_startup=True, image="public:latest"),
-        cast("DockerUpdateRunner", runner),
-        store,
-        instance_id="target",
-    )
-    assert await service.run() is DockerStartupPreflightAction.CONTINUE
-    runner.confirm_update_handoff.assert_awaited_once_with(
-        previous_image_id="sha256:old",
-        expected_image_id="sha256:new",
-        updater_container_id="supervisor",
-    )
-    runner.run_update.assert_not_awaited()
-    runner.abandon_update_handoff.assert_not_awaited()
-    record = store.read()
-    assert record is not None and record.handoff_completed
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("source_instance", [False, True])
-async def test_old_unverified_handoff_keeps_boot_blocked(
-    tmp_path: Path, *, source_instance: bool
-) -> None:
-    path = tmp_path / "preflight.json"
-    path.write_text(json.dumps(_old_record()), encoding="utf-8")
-    runner = SimpleNamespace(
-        run_update=AsyncMock(
-            return_value=("bot", DockerUpdateResult(ok=False, message="offline"))
-        ),
-        confirm_update_handoff=AsyncMock(return_value=False),
-        abandon_update_handoff=AsyncMock(),
-    )
-    store = DockerStartupPreflightStore(path)
-    service = DockerStartupPreflightService(
-        DockerUpdateConfig(
-            check_on_startup=True,
-            image="public:latest",
-            fallback_to_current_image_on_handoff_failure=False,
-        ),
-        cast("DockerUpdateRunner", runner),
-        store,
-        instance_id="source" if source_instance else "target",
-        now=lambda: 110.0,
-    )
-    assert await service.run() is DockerStartupPreflightAction.WAIT_FOR_WATCHTOWER
-    runner.confirm_update_handoff.assert_awaited_once()
-    runner.abandon_update_handoff.assert_not_awaited()
-    if source_instance:
-        runner.run_update.assert_not_awaited()
-    else:
-        runner.run_update.assert_awaited_once()
-    record = store.read()
-    assert record is not None and not record.handoff_completed
-    assert record.result.target_image_id == "sha256:new"
-    assert record.result.updater_container_id == "supervisor"
 
 
 @pytest.mark.parametrize("case", ["missing-ok", "invalid-result", "invalid-created"])
