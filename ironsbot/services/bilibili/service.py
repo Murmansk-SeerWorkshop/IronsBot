@@ -24,7 +24,10 @@ from ironsbot.services.bilibili.detail_coordinator import (
 )
 from ironsbot.services.bilibili.dynamic_history import save_target_dynamics
 from ironsbot.services.bilibili.http_stats import BiliHttpStats, BiliRequestOutcome
-from ironsbot.services.bilibili.hydration import fill_empty_draw_body
+from ironsbot.services.bilibili.hydration import (
+    fill_empty_draw_body,
+    preserve_feed_images,
+)
 from ironsbot.services.bilibili.live_models import (
     LiveObservation,
     LiveStatusUnavailableError,
@@ -221,8 +224,15 @@ class BilibiliService:
                 prior is not None and complete_revision(prior)
             ) or self.details.snapshot(token, key):
                 return {"id_str": key}
-            if result.body_only and purpose is DetailPurpose.FEED:
-                return fill_empty_draw_body(item, result.body_only[1])
+            if result.body_only and purpose in (
+                DetailPurpose.FEED,
+                DetailPurpose.MANUAL_REFRESH,
+            ):
+                enriched = fill_empty_draw_body(item, result.body_only[1])
+                if enriched is not item:
+                    return enriched
+            if result.display_item is not None:
+                return preserve_feed_images(item, result.display_item)
             return dict(item)
         hydrated = {**result.item, FEED_SIGNATURE: visible_signature(item)}
         self.details.remember(
@@ -250,7 +260,7 @@ class BilibiliService:
         return None
 
     async def _verified_history(
-        self, record: DynamicHistoryRecord, token: str
+        self, record: DynamicHistoryRecord, token: str, *, display: bool = False
     ) -> dict[str, Any] | None:
         key = record.dynamic_id
         signature = self.details.preview_signature(token, key)
@@ -268,7 +278,9 @@ class BilibiliService:
             key, author_uid=record.uid, cookie=token, purpose=DetailPurpose.HISTORY
         )
         if result.item is None:
-            return None
+            if not display or result.display_item is None:
+                return None
+            return {**result.display_item, FEED_SIGNATURE: signature}
         return {
             **result.item,
             FEED_SIGNATURE: signature or visible_signature(result.item),
@@ -477,7 +489,11 @@ class BilibiliService:
     ) -> PreparedDynamicDetail:
         """Hydrate and compact one history item through shared services."""
         record = self.history.get(record.dynamic_id) or record
-        verified = await self._verified_history(record, self.cookie_store.load())
+        verified = await self._verified_history(
+            record, self.cookie_store.load(), display=True
+        )
+        if verified is not None and not complete_revision(verified):
+            return await self._display_only(record, verified)
         if verified is None or not self._save_verified(record, verified):
             return PreparedDynamicDetail(
                 {"id_str": record.dynamic_id}, "正文暂未获取完整，请打开动态链接查看。"
@@ -501,11 +517,38 @@ class BilibiliService:
             return PreparedDynamicDetail(
                 {"id_str": record.dynamic_id}, "请刷新后重试。"
             )
-        if compacted is None:
-            return PreparedDynamicDetail(item)
-        self.history.save_summary(
-            record.dynamic_id,
-            compacted.text,
-            generated_by_ai=compacted.generated_by_ai,
+        if compacted is not None:
+            self.history.save_summary(
+                record.dynamic_id,
+                compacted.text,
+                generated_by_ai=compacted.generated_by_ai,
+            )
+        return PreparedDynamicDetail(
+            item, compacted.display_text if compacted else None
         )
-        return PreparedDynamicDetail(item, compacted.display_text)
+
+    async def _display_only(
+        self, record: DynamicHistoryRecord, detail: dict[str, Any]
+    ) -> PreparedDynamicDetail:
+        # A complete body can be read without committing a partial edit baseline.
+        def current() -> bool:
+            cookie = self.cookie_store.load()
+            return (
+                snapshot_matches_identity(detail, cookie)
+                and self.history.get(record.dynamic_id) == record
+                and self.details.preview_signature(cookie, record.dynamic_id)
+                in (None, detail.get(FEED_SIGNATURE))
+            )
+
+        retry = PreparedDynamicDetail({"id_str": record.dynamic_id}, "请刷新后重试。")
+        if not current():
+            return retry
+        item = public_detail(detail)
+        if self.content_compactor is None:
+            return PreparedDynamicDetail(item)
+        compacted = await self.content_compactor.compact(dynamic_content(item))
+        if not current():
+            return retry
+        return PreparedDynamicDetail(
+            item, compacted.display_text if compacted else None
+        )

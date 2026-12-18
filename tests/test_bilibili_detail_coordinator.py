@@ -31,7 +31,7 @@ from ironsbot.services.bilibili.detail_coordinator import (
 from ironsbot.services.bilibili.http_stats import BiliRequestKind, BiliRequestOutcome
 from ironsbot.services.bilibili.parser import dynamic_content, dynamic_image_urls
 from ironsbot.services.bilibili.push import build_dynamic_history_snapshot
-from ironsbot.services.bilibili.revisions import visible_signature
+from ironsbot.services.bilibili.revisions import complete_revision, visible_signature
 from ironsbot.services.bilibili.service import BiliFeedResponse, DetailPurpose
 from tests.helpers.bilibili import build_test_bilibili_service
 
@@ -91,6 +91,35 @@ def _item(
             },
         },
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("purpose", [DetailPurpose.FEED, _MANUAL])
+@pytest.mark.parametrize("draw", [True, False])
+async def test_feed_retains_images_when_detail_has_only_text(
+    tmp_path: Path, purpose: DetailPurpose, *, draw: bool
+) -> None:
+    service = _service(tmp_path, _Clock())
+    source = _item(text="cut", truncated=True)
+    image = "https://example.com/1.jpg"
+    pictures = [{"url": image, "width": 500}]
+    source["modules"]["module_dynamic"]["major"]["opus"]["pics"] = pictures
+    if draw:
+        source["modules"]["module_dynamic"]["major"] = {
+            "draw": {"items": [{"src": image, "width": 500}]}
+        }
+    detail = _item(text="complete body")
+    del detail["modules"]["module_dynamic"]["major"]["opus"]["pics"]
+    service.fetch_detail = AsyncMock(return_value=_detail(detail))
+    result = await service.resolve_dynamic_item(source, purpose=purpose)
+    assert dynamic_content(result) == "complete body"
+    major = result["modules"]["module_dynamic"]["major"]
+    if draw:
+        assert major["draw"]["items"] == [{"src": image, "width": 500}]
+    else:
+        assert major["opus"]["pics"] == pictures
+    assert dynamic_image_urls(result) == [image]
+    assert not complete_revision(result)
 
 
 def _detail(item: dict[str, Any]) -> BiliFeedResponse:
@@ -688,6 +717,91 @@ async def test_verified_snapshot_reused_across_restarts_not_edit_checks(
         )
         assert observed.item == snapshot_for_identity(_item(text="edited"), "")
     assert fetch.await_count == len(purposes)
+
+
+@pytest.mark.parametrize("changed", [False, True])
+async def test_display_body_without_committing_missing_media(
+    tmp_path: Path, *, changed: bool
+) -> None:
+    service = _service(tmp_path, _Clock())
+    await _menu(service, _item(text="preview", truncated=True))
+    record = service.history.get("1")
+    assert record
+    detail = _item(text="完整正文" * 20)
+    del detail["modules"]["module_dynamic"]["major"]["opus"]["pics"]
+    service.fetch_detail = AsyncMock(return_value=_detail(detail))
+
+    async def summarize(text: str, *, max_chars: int) -> str:
+        assert text == "完整正文" * 20
+        assert len("真实正文摘要") <= max_chars
+        if changed:
+            service.cookie_store.save("DedeUserID=456123789")
+        return "真实正文摘要"
+
+    service.content_compactor = DynamicContentCompactor(
+        summarizer=summarize, content_max_chars=10, summary_max_chars=20, use_ai=True
+    )
+    result = await service.prepare_dynamic_detail(record)
+    assert service.history.get("1") == record
+    if changed:
+        assert result.item == {"id_str": "1"}
+        assert result.content_override == "请刷新后重试。"
+    else:
+        assert result.item == detail
+        assert "真实正文摘要" in (result.content_override or "")
+
+
+@pytest.mark.parametrize("pics", [None, [{}], [{"url": ""}]])
+async def test_partial_detail_is_display_only(tmp_path: Path, pics: object) -> None:
+    service = _service(tmp_path, _Clock())
+    detail = _item()
+    detail["modules"]["module_dynamic"]["major"]["opus"]["pics"] = pics
+
+    def respond(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_detail(detail).data)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        response = await fetch_bili_dynamic_detail(client, "a", "1")
+    assert response.detail_outcome is BiliRequestOutcome.SUCCESS
+    fetch = AsyncMock(return_value=response)
+    service.fetch_detail = fetch
+    request = service.request_dynamic_detail
+    result, other = await asyncio.gather(
+        request("1", author_uid=_UID, cookie="a"),
+        request("1", author_uid=_UID + 1, cookie="a"),
+    )
+    fetch.assert_awaited_once()
+    assert other.reason == "author_mismatch" and other.display_item is None
+    assert result.item is None and result.reason == "incomplete"
+    display = result.display_item
+    assert display and snapshot_matches_identity(display, "a")
+    assert dynamic_content(display) == "complete" and not dynamic_image_urls(display)
+    assert not complete_revision(display)
+
+
+async def test_display_requires_complete_text(tmp_path: Path) -> None:
+    service = _service(tmp_path, _Clock())
+    for detail in (_item(truncated=True), _item(text=""), _item()):
+        if detail != _item():
+            del detail["modules"]["module_dynamic"]["major"]["opus"]["pics"]
+        service.fetch_detail = AsyncMock(return_value=_detail(detail))
+        result = await service.request_dynamic_detail("1", author_uid=_UID)
+        assert result.display_item is None
+        assert (result.item is not None) == complete_revision(detail)
+
+
+async def test_null_draw_uses_actual_opus_pictures(tmp_path: Path) -> None:
+    service = _service(tmp_path, _Clock())
+    detail = _item(text="完整正文" * 120)
+    major = detail["modules"]["module_dynamic"]["major"]
+    major["draw"] = None
+    image = "https://example.test/opus.png"
+    major["opus"]["pics"] = [{"url": image}]
+    service.fetch_detail = AsyncMock(return_value=_detail(detail))
+    result = await service.request_dynamic_detail("1", author_uid=_UID)
+    assert result.item is not None
+    assert dynamic_image_urls(result.item) == [image]
+    assert result.reason == "success"
 
 
 async def test_missing_media_not_an_edit_or_removal(tmp_path: Path) -> None:
