@@ -4,6 +4,7 @@ import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, cast
+from unittest.mock import AsyncMock, Mock
 
 import tomllib
 
@@ -26,6 +27,33 @@ if TYPE_CHECKING:
     import pytest
 
     from ironsbot.config.models.settings import Settings
+
+
+def test_background_image_check_only_reports_changes_and_failures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        docker_preflight, "boot_is_supervised", Mock(return_value=False)
+    )
+    runner, notices = Mock(), Mock()
+    notices.publish = AsyncMock()
+    runner.run_startup_update = AsyncMock(
+        side_effect=[
+            None,
+            DockerUpdateResult(ok=True, up_to_date=True),
+            DockerUpdateResult(ok=False, message="sensitive"),
+            DockerUpdateResult(ok=True, updater_container_id="updater"),
+        ]
+    )
+    for _ in range(4):
+        asyncio.run(docker_preflight.run_background_image_update(runner, notices))
+    assert [call.args[0] for call in notices.publish.await_args_list] == [
+        "startup_docker_update",
+        "startup_docker_update",
+    ]
+    failure, change = notices.publish.await_args_list
+    assert "失败" in failure.args[2] and "sensitive" not in failure.args[2]
+    assert "交给更新器" in change.args[2]
 
 
 class FakeUpdateRunner:
