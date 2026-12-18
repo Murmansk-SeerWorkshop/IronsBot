@@ -21,7 +21,6 @@ if TYPE_CHECKING:
 ROOT = Path(__file__).resolve().parent.parent
 INTRODUCTIONS_PATH = ROOT / "docs" / "command-first-use.json"
 MANIFEST_PATH = ROOT / "ironsbot" / "_generated" / "poke_command_introductions.json"
-BASELINE_COMMIT = "70e5d51824f29f8366c5a4efc2ed0b443b26e497"
 
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -75,6 +74,11 @@ def _reviewed_introductions(path: Path) -> dict[str, str]:
 
 
 def build_manifest(command_ids: Iterable[str]) -> dict[str, object]:
+    from ironsbot.services.messaging.command_recommendations import (
+        BASELINE_COMMIT,
+        MANIFEST_VERSION,
+    )
+
     wanted = set(command_ids)
     commands = {
         command_id: introduced
@@ -84,7 +88,7 @@ def build_manifest(command_ids: Iterable[str]) -> dict[str, object]:
         if command_id in wanted
     }
     return {
-        "schema_version": 1,
+        "schema_version": MANIFEST_VERSION,
         "baseline_commit": BASELINE_COMMIT,
         "commands": commands,
     }
