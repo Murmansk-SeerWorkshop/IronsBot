@@ -20,6 +20,7 @@ from ironsbot.core.platform import ActorRef, ConversationRef, Platform
 from ironsbot.integrations.storage.bilibili_delivery_ledger import (
     SqliteDynamicDeliveryLedger,
 )
+from ironsbot.integrations.storage.bilibili_revisions import SqliteBiliRevisionStore
 from ironsbot.integrations.storage.proactive_tasks import SqliteProactiveTasks
 from ironsbot.integrations.storage.sqlite import SqliteDatabase
 from ironsbot.services.bilibili.delivery_ledger import StageMessenger
@@ -38,6 +39,64 @@ if TYPE_CHECKING:
     from ironsbot.services.bilibili.targets import BiliTargetService
 
 TARGET = ConversationRef(Platform.ONEBOT, "group", "100")
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_confirmed_edit_cancels_only_old_images(tmp_path: Path, *, late: bool) -> None:
+    path = tmp_path / "delivery.sqlite"
+    ledger = SqliteDynamicDeliveryLedger(path)
+    revisions = SqliteBiliRevisionStore(path)
+    item = _item()
+    key = item["id_str"]
+    now = int(time.time())
+    targets = BiliPushTargets([TARGET], [], [], [])
+    revisions.observe(item, now, 123)
+    if not late:
+        assert ledger.prepare(item, now, 123, targets, ())
+        assert ledger.image_units(key, TARGET, 2)
+        assert revisions.observe(item, now, 123) is None
+        assert ledger.stage_state(key, TARGET, "image:1") == "pending"
+    assert revisions.observe(_item(text="edited"), now, 123)
+    ledger = SqliteDynamicDeliveryLedger(path)
+    if not late:
+        assert ledger.stage_state(key, TARGET, "image:1") == "pending"
+    assert revisions.observe(_item(text="edited", include_image=False), now, 123)
+    if late:
+        assert ledger.prepare(item, now, 123, targets, ())
+        assert not ledger.image_units(key, TARGET, 2)
+    ledger = SqliteDynamicDeliveryLedger(path)
+    ledger.recover()
+    assert not ledger.prepare(item, now, 123, targets, ())
+    for stage in ("image",) if late else ("image:1", "image:2"):
+        assert ledger.stage_state(key, TARGET, stage) == "skipped"
+        assert not ledger.claim(key, TARGET, stage)
+    assert ledger.stage_state(key, TARGET, "link") == "pending"
+    assert ledger.stage_state(key, TARGET, "text") == "pending"
+
+
+def test_edit_blocks_late_image_retry(tmp_path: Path) -> None:
+    path = tmp_path / "delivery.sqlite"
+    ledger = SqliteDynamicDeliveryLedger(path)
+    revisions = SqliteBiliRevisionStore(path)
+    item = _item()
+    key = item["id_str"]
+    now = int(time.time())
+    revisions.observe(item, now, 123)
+    assert ledger.prepare(item, now, 123, BiliPushTargets([TARGET], [], [], []), ())
+    assert ledger.claim(key, TARGET, "image")
+    assert revisions.observe(_item(include_image=False), now, 123)
+    assert ledger.stage_state(key, TARGET, "image") == "sending"
+    ledger.finish(
+        key,
+        TARGET,
+        "image",
+        SendResult(
+            delivered=False,
+            error_code="upload_failed",
+            failure_kind=DeliveryFailureKind.RETRYABLE,
+        ),
+    )
+    assert ledger.stage_state(key, TARGET, "image") == "skipped"
 
 
 @pytest.mark.asyncio
