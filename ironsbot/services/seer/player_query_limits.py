@@ -18,6 +18,15 @@ if TYPE_CHECKING:
 PlayerQueryQuotaScope = Literal["bound_default", "bound_other", "unbound", "rank"]
 
 
+def quota_scopes(
+    scope: PlayerQueryQuotaScope,
+) -> tuple[PlayerQueryQuotaScope, PlayerQueryQuotaScope]:
+    """Keep both historical scopes in one daily player budget."""
+    if scope in {"unbound", "bound_default"}:
+        return "unbound", "bound_default"
+    return scope, scope
+
+
 class PlayerQueryQuotaExceededError(RuntimeError):
     def __init__(self, message: str) -> None:
         self.message = message
@@ -145,9 +154,13 @@ class PlayerQueryQuotaService:
         if not self._pending_ranks:
             return 0
         principal = self._store.principal_for(actor)
+        scope, player_id, action_key = key
+        scopes = quota_scopes(scope)
         return sum(
             item.local_date == today
-            and (item.scope, item.player_id, item.action_key) == key
+            and item.scope in scopes
+            and item.player_id == player_id
+            and item.action_key == action_key
             and self._store.principal_for(item.actor) == principal
             for item in self._pending_ranks
         )
@@ -185,13 +198,22 @@ class PlayerQueryQuotaService:
         self._pending_ranks.remove(ticket)
         # Yesterday's liability expires with its bucket; never recreate old rows.
         if charge and ticket.local_date == self._today():
+            limit = ticket.limit
+            if ticket.scope in {"unbound", "bound_default"}:
+                # A higher-limit admission can finish before an earlier ticket.
+                # Only settlement uses this ceiling; admission uses the current limit.
+                limit = max(
+                    limit,
+                    self._config.unbound_daily_limit,
+                    self._config.bound_default_daily_limit,
+                )
             usage = self._store.consume(
                 local_date=ticket.local_date,
                 actor=ticket.actor,
                 scope=ticket.scope,
                 player_id=ticket.player_id,
                 action_key=ticket.action_key,
-                limit=ticket.limit,
+                limit=limit,
             )
             if not usage.allowed:
                 raise PlayerQueryQuotaExceededError("额度结算冲突，请检查当日用量。")
