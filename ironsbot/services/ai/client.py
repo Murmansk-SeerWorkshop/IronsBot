@@ -8,6 +8,12 @@ if TYPE_CHECKING:
     from ironsbot.services.ai.responses import AiResponseResult
 
 
+class AiRequestConnectionError(ConnectionError):
+    def __init__(self, *, attempts: tuple[str, ...]) -> None:
+        super().__init__()
+        self.attempts = attempts
+
+
 class AiRequestTimeoutError(TimeoutError):
     def __init__(self, *, attempts: tuple[str, ...] = ()) -> None:
         super().__init__()
