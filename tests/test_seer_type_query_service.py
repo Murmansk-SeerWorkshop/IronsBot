@@ -628,6 +628,8 @@ async def test_native_published_queries_cache_and_delivery(  # noqa: C901, PLR09
                             coordinator.render,
                             3549,
                         )
+                        assert isinstance(inputs.images, RenderAssetSession)
+                        assert inputs.images.complete, sorted(inputs.images.failures)
                     return QueryReply(image=image)
                 if kind == "player_lineup":
                     from importlib import import_module
