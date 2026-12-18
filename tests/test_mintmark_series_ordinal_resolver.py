@@ -1,5 +1,6 @@
 from seerapi_models import MintmarkClassCategoryORM, MintmarkORM
 from seerapi_models.mintmark import MintmarkMaxAttrORM, UniversalPartORM
+from sqlalchemy import event
 from sqlmodel import Session, SQLModel, create_engine
 
 from ironsbot.integrations.seer_data import getters, mintmark_series_resolvers
@@ -423,6 +424,34 @@ def test_mintmark_series_type_allows_attack_speed_composite() -> None:
     sessions = {"seerapi": data_session, "aliases": alias_session}
 
     assert [item.id for item in resolver(sessions, "复合物攻速体")] == [46010]
+
+
+def test_ambiguous_first_split_loads_series_and_aliases_once() -> None:
+    with _make_session() as data, _make_session() as aliases:
+        data.add(MintmarkClassCategoryORM(id=1, name="星攻系列"))
+        data.add(MintmarkClassCategoryORM(id=2, name="星光系列"))
+        _add_mintmark(data, 46001, "迅", 1, attrs=(32, 0, 0, 0, 45, 0))
+        data.commit()
+        queries: list[str] = []
+
+        def track(_conn: object, _cursor: object, sql: str, *_args: object) -> None:
+            queries.append(sql)
+
+        for session in (data, aliases):
+            event.listen(session.get_bind(), "before_cursor_execute", track)
+        resolver = mintmark_series_resolvers.MintmarkSeriesResolver(
+            merge_connected=True
+        )
+        result = resolver({"seerapi": data, "aliases": aliases}, "星攻物速")
+        assert [item.id for item in result] == [46001]
+        for model in (MintmarkClassCategoryORM, MintmarkClassAliasORM):
+            assert (
+                sum(
+                    sql.rstrip().endswith(f"FROM {model.__tablename__}")
+                    for sql in queries
+                )
+                == 1
+            )
 
 
 def test_mintmark_series_type_tries_next_split_when_series_contains_type_word() -> None:
