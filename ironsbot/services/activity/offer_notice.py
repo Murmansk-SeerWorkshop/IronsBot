@@ -51,18 +51,29 @@ CHINESE_NUMBER_MAP = {
 }
 
 
-def _activity_notice_blocks(activity_name: str, notice_text: str) -> list[str]:
-    headings = list(
-        re.finditer(
-            r"(?m)(?:^[ \t]*\d+[.．、][ \t]*(?P<numbered>[^\r\n]+)"
-            r"|◇[ \t]*「(?P<named>[^」\r\n]+)」)",
-            notice_text,
-        )
-    )
+def _activity_notice_blocks(activity: ActivityInfo, notice_text: str) -> list[str]:
+    headings = []
+    for match in re.finditer(
+        r"(?m)(?:^[ \t]*\d+[.．、][ \t]*(?P<numbered>[^\r\n]+)"
+        r"|◇[ \t]*「(?P<named>[^」\r\n]+)」)",
+        notice_text,
+    ):
+        numbered = match.group("numbered")
+        if (
+            numbered
+            and numbered.strip() != activity.name
+            and re.match(
+                r"(?:(?:首|第一)[周月])?(?:限时)?(?:优惠|特惠|折扣)\s*截止至",
+                numbered,
+            )
+            and _parse_offer_deadline_with_hour(numbered, activity) is not None
+        ):
+            continue
+        headings.append(match)
     blocks: list[str] = []
     for index, heading in enumerate(headings):
         name = (heading.group("named") or heading.group("numbered")).strip()
-        if name.rstrip("\\").strip() != activity_name:
+        if name.rstrip("\\").strip() != activity.name:
             continue
         end = (
             headings[index + 1].start()
@@ -87,7 +98,7 @@ def offer_blocks(
 
     return [
         block
-        for block in _activity_notice_blocks(activity.name, notice_text)
+        for block in _activity_notice_blocks(activity, notice_text)
         if (
             _block_has_limited_offer(block)
             and (
