@@ -58,17 +58,50 @@ def _cache_marker(path: str) -> Path:
     return Path(path + ".verified")
 
 
+_SHA256_HEX_LENGTH = 64
+_UNREADABLE_CACHE = "Cannot verify the previous database cache"
+
+
+def _cache_digests(path: str) -> list[str]:
+    try:
+        lines = _cache_marker(path).read_text(encoding="ascii").splitlines()
+    except (FileNotFoundError, UnicodeError):
+        return []
+    if len(lines) not in (1, 2) or any(
+        len(line) != _SHA256_HEX_LENGTH
+        or any(c not in "0123456789abcdef" for c in line)
+        for line in lines
+    ):
+        return []
+    return lines
+
+
 def _trusted_cache(path: str) -> bool:
     try:
-        return _cache_marker(path).read_text(
-            encoding="ascii"
-        ).strip() == _fingerprint_file(path)
-    except (OSError, UnicodeError):
+        return _fingerprint_file(path) in _cache_digests(path)
+    except OSError:
         return False
 
 
 def _mark_cache(path: str, digest: str) -> None:
     _write_bytes_atomic(str(_cache_marker(path)), (digest + "\n").encode("ascii"))
+
+
+def _publish_cache(
+    path: str, content: bytes, previous: str | None, digest: str
+) -> None:
+    # Either side of the atomic database swap must be verifiable after a crash.
+    trusted = _cache_digests(path)
+    if trusted and previous is None and Path(path).exists():
+        raise OSError(_UNREADABLE_CACHE)
+    transition = previous is not None and previous != digest and previous in trusted
+    _mark_cache(path, f"{previous}\n{digest}" if transition else digest)
+    _write_bytes_atomic(path, content)
+    if transition:
+        try:
+            _mark_cache(path, digest)
+        except OSError:
+            logger.warning("SeerAPI cache published; retaining transition marker")
 
 
 MISSING_REQUIRED_FINGERPRINT = "Verified database publication fingerprint is missing"
@@ -300,6 +333,7 @@ class DatabaseSync:
                     entry,
                     content_bytes,
                     local_before,
+                    content_fingerprint,
                 )
                 self.fingerprints[name] = fingerprint or content_fingerprint
                 if remote.fingerprint is None:
@@ -679,15 +713,17 @@ class DatabaseSync:
         entry: SyncEntry,
         content: bytes,
         local: VersionInfo,
+        digest: str,
     ) -> tuple[bool, datetime | None]:
         if not entry.local_path:
             return True, local.timestamp
         try:
-            await to_thread.run_sync(_write_bytes_atomic, entry.local_path, content)
             if name == "seerapi":
                 await to_thread.run_sync(
-                    _mark_cache, entry.local_path, _fingerprint_content(content)
+                    _publish_cache, entry.local_path, content, local.fingerprint, digest
                 )
+            else:
+                await to_thread.run_sync(_write_bytes_atomic, entry.local_path, content)
             return True, _file_timestamp(entry.local_path)
         except OSError:
             logger.exception(f"数据库 '{name}' 本地缓存写入失败: {entry.local_path}")
