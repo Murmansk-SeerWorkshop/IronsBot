@@ -194,6 +194,7 @@ async def test_prepared_global_and_score_ranks_keep_only_rendered_players(
     listed_rank: int,
 ) -> None:
     missing_score = 99
+    completion = "complete"
     spec = GlobalRankSpec("成就点数榜", key=1, sub_key=2, unit="点")
 
     class Rank:
@@ -203,7 +204,7 @@ async def test_prepared_global_and_score_ranks_keep_only_rendered_players(
 
         @staticmethod
         def spec_needs_sub_key(_spec: GlobalRankSpec) -> bool:
-            return False
+            return completion == "no_season"
 
         @staticmethod
         async def fetch_visible_range_result(
@@ -280,8 +281,8 @@ async def test_prepared_global_and_score_ranks_keep_only_rendered_players(
                 start_rank=21,
                 end_rank=23,
                 total_count=3,
-                truncated=False,
-                budget_exhausted=False,
+                truncated=completion == "page_limit",
+                budget_exhausted=completion == "probe_limit",
                 higher_gap=None,
                 lower_gap=None,
                 fetched_at=None,
@@ -315,6 +316,14 @@ async def test_prepared_global_and_score_ranks_keep_only_rendered_players(
         conversation=None,
     )
 
+    assert (
+        listed.request_succeeded and scored.request_succeeded and gap.request_succeeded
+    )
+    for completion in ("no_season", "page_limit", "probe_limit"):
+        incomplete = await service.prepare_score(
+            RankScoreCommand(rank_key="成就点数", score=100), conversation=None
+        )
+        assert not incomplete.request_succeeded, completion
     assert [(item.rank, item.player_id) for item in listed.selections] == [
         (listed_rank, 700011)
     ]
