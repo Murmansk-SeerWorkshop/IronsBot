@@ -20,7 +20,10 @@ from ironsbot.services.seer.rank_pagination import (
     RankPageConflictError,
     RankPageSequence,
 )
-from ironsbot.services.seer.rank_score_helpers import validate_score_sample
+from ironsbot.services.seer.rank_score_helpers import (
+    score_miss_proof_from_page,
+    validate_score_sample,
+)
 from ironsbot.services.seer.rank_score_lookup import find_rank_by_score
 from ironsbot.services.seer.rank_score_search import (
     DescendingScoreRange,
@@ -388,12 +391,16 @@ async def test_binary_probes_reject_inversion_or_hole_before_known_tail(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stage", ["boundary", "lower", "upper", "confirmed", "below"])
+@pytest.mark.parametrize(
+    "stage", ["boundary", "lower", "upper", "confirmed", "below", "above", "gap"]
+)
 async def test_score_service_preserves_search_completion(stage: str) -> None:
     page_size = 10
     size = 1 if stage == "boundary" else 100
-    probes = 6 if stage == "upper" else 32 if stage == "confirmed" else 1
-    target = 99 if stage == "below" else 150
+    probes = (
+        6 if stage == "upper" else 32 if stage in ("confirmed", "gap", "above") else 1
+    )
+    target = {"below": 99, "above": 201, "gap": 151}.get(stage, 150)
     calls: list[int] = []
 
     async def no_candidates(*_args: object, **_kwargs: object) -> None:
@@ -419,7 +426,7 @@ async def test_score_service_preserves_search_completion(stage: str) -> None:
             OBSERVED_AT,
         )
 
-    result = await fetch_rank_score_segment(
+    query = fetch_rank_score_segment(
         None,
         key=17,
         sub_key=0,
@@ -438,6 +445,11 @@ async def test_score_service_preserves_search_completion(stage: str) -> None:
             score_miss_proof_from_page=lambda **_kwargs: None,
         ),
     )
+    if stage == "gap":
+        with pytest.raises(RankPageConflictError):
+            await query
+        return
+    result = await query
     message = format_global_rank_score_message(
         GlobalRankSpec("rank", key=17, sub_key=0, unit="score"),
         result,
@@ -462,8 +474,61 @@ async def test_score_service_preserves_search_completion(stage: str) -> None:
         assert "第 7-9 名，共 3 人" in message
     elif stage == "below":
         assert "不在" in message and len(calls) == 1
+    elif stage == "above":
+        assert not result.items and result.boundary_score is not None
     else:
         assert not result.items
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["short", "duplicate", "valid"])
+async def test_cross_page_gap_needs_adjacent_players(
+    change: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "ironsbot.services.seer.rank_score_segments.locate_descending_score_range",
+        AsyncMock(
+            return_value=DescendingScoreRange(
+                last_index=3, insertion_index=2, boundary_score=70
+            )
+        ),
+    )
+
+    async def page(*_args: object, start: int, **_kwargs: object) -> RankPageResult:
+        entries = [
+            RankEntry(i, "player", 100 - i * 10) for i in range(start, start + 2)
+        ]
+        if start == 0 and change == "short":
+            entries.pop()
+        if start and change == "duplicate":
+            entries[0] = RankEntry(1, "duplicate", 80)
+        return RankPageResult(entries, OBSERVED_AT)
+
+    query = fetch_rank_score_segment(
+        None,
+        key=17,
+        sub_key=0,
+        title="rank",
+        score_name="score",
+        target_score=85,
+        deps=RankScoreSegmentDependencies(
+            score_search_limit=lambda _: 4,
+            rank_page_size=lambda: 2,
+            rank_page_start=lambda i: i // 2 * 2,
+            cached_score_candidate_page_starts=lambda **_: [],
+            fetch_cached_candidates=AsyncMock(return_value=None),
+            score_search_probe_limit=lambda _: PROBE_LIMIT,
+            score_search_tie_page_limit=lambda: 2,
+            fetch_rank_page_result=page,
+            score_miss_proof_from_page=score_miss_proof_from_page,
+        ),
+    )
+    if change == "valid":
+        result = await query
+        assert result.higher_gap and result.lower_gap
+    else:
+        with pytest.raises(RankPageConflictError):
+            await query
 
 
 def test_score_search_limits_respect_config_bounds() -> None:

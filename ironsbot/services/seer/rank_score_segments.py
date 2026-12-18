@@ -13,7 +13,10 @@ from ironsbot.services.seer.rank_page_batches import (
     RankProbePages,
     ordered_page_batches,
 )
-from ironsbot.services.seer.rank_pagination import RankPageSequence
+from ironsbot.services.seer.rank_pagination import (
+    RankPageConflictError,
+    RankPageSequence,
+)
 from ironsbot.services.seer.rank_score_helpers import (
     score_segment_sample_indexes,
     validate_score_sample,
@@ -78,14 +81,21 @@ async def _populate_score_miss_proof_from_online_page(  # noqa: PLR0913
             phase="score_probe",
         )
     ]
+    if len(pages) > 1 and (len(pages[0].items) != page_size or not pages[1].items):
+        raise RankPageConflictError
+    items = [item for page in pages for item in page.items]
+    RankPageSequence().include((int(item.id), int(item.score)) for item in items)
     proof = deps.score_miss_proof_from_page(
-        items=[item for page in pages for item in page.items],
+        items=items,
         page_start=starts[0],
         target_score=target_score,
         fetched_at=min(page.fetched_at for page in pages),
     )
     if proof is None:
-        return
+        # Above first place there is no higher neighbour to bracket the score.
+        if gap_index == 0 and pages[0].items and pages[0].items[0].score < target_score:
+            return
+        raise RankPageConflictError
     result.boundary_score = proof.boundary_score
     result.fetched_at = proof.fetched_at
     result.higher_gap = proof.higher_gap
