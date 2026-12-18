@@ -7,7 +7,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from ironsbot.config.models.seer import ExternalReferencesConfig, RankQueryConfig
+from ironsbot.config.models.seer import (
+    ExternalReferencesConfig,
+    RankPageRefreshConfig,
+    RankQueryConfig,
+)
 from ironsbot.core.platform import ActorRef, Platform
 from ironsbot.integrations.headless_seer.rank import fetch_rank_page
 from ironsbot.integrations.storage import rank_page_cache as storage
@@ -26,7 +30,15 @@ from ironsbot.services.seer.rank_list_parsing import (
     parse_rank_list_command,
     parse_rank_player_target_command,
 )
-from ironsbot.services.seer.rank_models import RankEntry
+from ironsbot.services.seer.rank_models import (
+    RankEntry,
+    RankPageWrite,
+    RankRangeResult,
+)
+from ironsbot.services.seer.rank_page_cache_messages import (
+    build_rank_page_refresh_result_message,
+)
+from ironsbot.services.seer.rank_page_refresh import RankPageRefreshService
 from ironsbot.services.seer.rank_queries import RankQueryPolicy, RankQueryService
 from ironsbot.services.seer.rank_ranges import (
     MAX_RANK_INDEX,
@@ -324,7 +336,11 @@ async def test_batch_budget_keeps_high_start_and_reports_partial(count: int) -> 
         get_spec=lambda _key: GLOBAL_RANKS["苏摩"],
         spec_needs_sub_key=lambda _spec: False,
         fetch_visible_range_result=AsyncMock(
-            return_value=SimpleNamespace(items=[object()] * count)
+            return_value=RankRangeResult(
+                items=[object()] * count,
+                fetched_at=1.0,
+                page_writes={(10000, 10099): RankPageWrite.SAVED},
+            )
         ),
     )
     game = SimpleNamespace(
@@ -355,6 +371,176 @@ async def test_batch_budget_keeps_high_start_and_reports_partial(count: int) -> 
     assert call is not None and call.kwargs["start_rank"] == DEEP_START
     assert call.kwargs["count"] == DISPLAY_BUDGET
     assert ("短页" in result.message) == (count < DISPLAY_BUDGET)
+
+
+def _cache_rank(tmp_path: Path, mode: str, *, count: int = 2) -> RankService:
+    path = tmp_path / "rank.sqlite"
+    if mode == "failed":
+        path.mkdir()
+    cache = storage.SqliteRankPageCache(
+        path,
+        enabled=mode != "disabled",
+        ttl_seconds=3600,
+        allow_stale=True,
+    )
+    rows = [RankEntry(i + 1, f"玩家{i}", 100 - i) for i in range(count)]
+    if mode == "partial":
+        rows[-1] = RankEntry(0, "invalid", 99)
+
+    async def fetch(
+        _game: Any, *, start: int, end: int, **_kwargs: Any
+    ) -> list[RankEntry]:
+        return rows[start : end + 1]
+
+    return RankService(
+        RankQueryConfig(page_size=2),
+        cache,
+        lambda: None,
+        fetch,
+        exclusions=RankExclusionPolicy(frozenset(), {}),
+    )
+
+
+def _cache_game() -> Any:
+    return SimpleNamespace(
+        user_id=10001,
+        operations=SimpleNamespace(track=lambda *_a, **_kw: nullcontext()),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "expected", "notice"),
+    [
+        ("saved", RankPageWrite.SAVED, "写入榜单页缓存：2 条"),
+        ("disabled", RankPageWrite.DISABLED, "榜单页缓存已禁用"),
+        ("failed", RankPageWrite.FAILED, "榜单页缓存写入失败"),
+        ("partial", RankPageWrite.PARTIAL, "部分榜单记录未写入"),
+    ],
+)
+async def test_batch_requires_commit_but_public_results_survive(
+    tmp_path: Path, mode: str, expected: RankPageWrite, notice: str
+) -> None:
+    rank = _cache_rank(tmp_path, mode)
+    game = _cache_game()
+    spec = rank.get_spec("图鉴积分")
+
+    async def run(operation: Any, **_kwargs: Any) -> Any:
+        return await operation()
+
+    service = RankAdminService(
+        RankAdminPolicy(100, 100, 1, 24, 300, lambda _conversation: 10),
+        rank,
+        cast("Any", None),
+        cast("Any", None),
+        cast("Any", SimpleNamespace(get_game=lambda: game)),
+        cast("Any", SimpleNamespace(run=run)),
+    )
+    reply = await service.prepare_cache_batch(
+        RankCacheBatchCommand("图鉴积分", 1, 2),
+        actor=ActorRef(Platform.ONEBOT, "synthetic-actor"),
+        progress=AsyncMock(),
+    )
+    assert reply.request_succeeded is (expected is RankPageWrite.SAVED)
+    assert notice in reply.message
+    assert "实际返回：2/2 条" in reply.message
+    if expected is not RankPageWrite.SAVED:
+        assert "写入榜单页缓存：2 条" not in reply.message
+        assert "未全部完成" in reply.message
+
+    result = await rank.fetch_visible_range_result(
+        game,
+        rank_key="图鉴积分",
+        key=spec.key,
+        sub_key=spec.sub_key,
+        start_rank=1,
+        count=2,
+    )
+    assert [item.id for item in result.items] == (
+        [1, 0] if mode == "partial" else [1, 2]
+    )
+    assert result.page_writes == {(0, 1): expected}
+    summaries = rank.cache.summary(key=spec.key, sub_key=spec.sub_key)
+    assert bool(summaries) is (expected in {RankPageWrite.SAVED, RankPageWrite.PARTIAL})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("background", [False, True])
+@pytest.mark.parametrize(
+    ("mode", "count", "reason"),
+    [
+        ("saved", 2, ""),
+        ("saved", 1, "页面不完整"),
+        ("saved", 0, "页面不完整"),
+        ("disabled", 2, "榜单页缓存已禁用"),
+        ("failed", 2, "榜单页缓存写入失败"),
+        ("failed", 1, "页面不完整"),
+        ("partial", 2, "部分榜单记录未写入"),
+    ],
+)
+async def test_refresh_only_counts_complete_committed_pages(
+    tmp_path: Path,
+    mode: str,
+    count: int,
+    reason: str,
+    *,
+    background: bool,
+) -> None:
+    rank = _cache_rank(tmp_path, mode, count=count)
+    config = RankPageRefreshConfig(
+        rank_keys=["图鉴积分"],
+        target_limit=2,
+        target_limits={},
+        score_cutoffs={},
+        page_size=2,
+        pages_per_run=1,
+        pages_per_run_min=1,
+        refresh_stale_after_hours=24,
+    )
+    service = RankPageRefreshService(config, rank)
+    result = await service.refresh(_cache_game(), background=background)
+    assert result.total == 1
+    assert result.success == int(not reason)
+    assert result.failed == int(bool(reason))
+    assert service.backoff_remaining() == 0
+    message = build_rank_page_refresh_result_message(result)
+    if reason:
+        assert reason in result.failures[0].reason
+        assert reason in message
+        assert "未全部完成" in message
+        assert result.worker_page_counts == {}
+        assert len(service.preview()) == 1
+        if mode == "failed":
+            assert "写入失败" in message
+    else:
+        assert "成功刷新：1 页" in message
+        assert service.preview() == []
+        assert sum(result.worker_page_counts.values()) == 1
+
+
+@pytest.mark.asyncio
+async def test_refresh_rejects_different_persisted_page_bounds(
+    tmp_path: Path,
+) -> None:
+    rank = _cache_rank(tmp_path, "saved")
+    service = RankPageRefreshService(
+        RankPageRefreshConfig(
+            rank_keys=["图鉴积分"],
+            target_limit=1,
+            target_limits={},
+            score_cutoffs={},
+            page_size=1,
+            pages_per_run=1,
+            pages_per_run_min=1,
+        ),
+        rank,
+    )
+    result = await service.refresh(_cache_game())
+    assert result.success == 0
+    assert result.failed == 1
+    assert "写入区间" in result.failures[0].reason
+    assert service.backoff_remaining() == 0
+    assert len(service.preview()) == 1
 
 
 def test_targeted_somua_migration_preserves_valid_facts_and_other_boards(

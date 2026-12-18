@@ -29,6 +29,7 @@ from ironsbot.services.seer.rank_live_lookup import execute_rank_lookup
 from ironsbot.services.seer.rank_models import (
     RankLookupResult,
     RankPageResult,
+    RankPageWrite,
     RankRangeResult,
 )
 from ironsbot.services.seer.rank_pagination import (
@@ -160,7 +161,7 @@ class RankPageCache(Protocol):
         end: int,
         items: Sequence[object],
         fetched_at: float | None = None,
-    ) -> None: ...
+    ) -> RankPageWrite: ...
 
     def save_miss(
         self,
@@ -276,7 +277,7 @@ class RankService(RankCacheQueryMixin):
                 fetch_online,
             )
         fetched_at = time.time()
-        self.cache.save(
+        write = self.cache.save(
             key=key,
             sub_key=sub_key,
             start=start,
@@ -290,7 +291,7 @@ class RankService(RankCacheQueryMixin):
             sub_key=sub_key,
             cached=False,
         )
-        return RankPageResult(items, fetched_at, from_cache=False)
+        return RankPageResult(items, fetched_at, from_cache=False, write=write)
 
     async def fetch_page(  # noqa: PLR0913
         self,
