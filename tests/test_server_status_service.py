@@ -25,6 +25,7 @@ class FakeHeadless:
         self.healthy_worker_count = 2 if connected else 0
         self.configured_worker_count = 3
         self.idle_worker_count = 1 if connected else 0
+        self.active_request_categories = {2: "巅峰数据"}
         self.pending_request_counts = {
             HeadlessRequestPriority.BASIC: 2,
             HeadlessRequestPriority.BACKGROUND: 1,
@@ -153,6 +154,8 @@ async def test_headless_instance_status_reports_public_and_dedicated_counts() ->
 
     assert "公共查询池：2/3 在线，1 空闲" in result.message
     assert "公共查询等待：基础资料 2、后台预热 1" in result.message
+    assert "公共查询执行中：#2 巅峰数据" in result.message
+    assert "extension" not in result.message and "其他会话 1" in result.message
     assert "临时专用会话：2 在线" in result.message
     assert "当前合计：4 在线" in result.message
     assert "幸运橱窗 1" in result.message
