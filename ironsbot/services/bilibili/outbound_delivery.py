@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
@@ -58,13 +59,14 @@ from ironsbot.services.bilibili.parser import (
 )
 from ironsbot.services.bilibili.revisions import delivery_key, revision_meta
 from ironsbot.services.bilibili.stage_subscriptions import DynamicStagePolicy
+from ironsbot.services.messaging.delivery_tasks import DeliveryIntent
 from ironsbot.services.messaging.proactive_delivery import (
     ProactiveDeliveryRequest,
     append_outbound_text_once,
 )
 
 from .conversation_queue import dispatch_entry, settle_turn, submit_delivery, wake_ready
-from .delivery_lifecycle import OrderedStages, drain_owned_workers
+from .delivery_lifecycle import OrderedStages, drain_owned_workers, own_delivery
 from .delivery_targets import canonical_targets, pending_targets
 from .preferences import bili_stage_subscription_key
 
@@ -609,14 +611,47 @@ class BilibiliDynamicOutboundSender:
             len(failures),
             deferred=False,
         )
-        if failures and (
-            self.ledger is None or self.ledger.claim_notification(dynamic_id)
-        ):
-            await self._notify_content_delivery_failure(
-                item,
-                author_mid,
-                failures,
-            )
+        if failures:
+            await self._submit_failure_notice(item, author_mid, failures)
+
+    async def recover_terminal_notice(
+        self, item: dict[str, Any], author_mid: int
+    ) -> None:
+        ledger = self.ledger
+        assert ledger is not None
+        key = delivery_key(item)
+        async with own_delivery(ledger, key) as owned:
+            if owned and not ledger.state_counts(key).keys() & {
+                "pending",
+                "sending",
+                "waiting",
+                "retry",
+            }:
+                failures = {
+                    (target, stage): result
+                    for target, stage, result in ledger.failures(key)
+                }
+                if failures:
+                    await self._submit_failure_notice(item, author_mid, failures)
+
+    async def _submit_failure_notice(
+        self,
+        item: dict[str, Any],
+        author_mid: int,
+        failures: dict[FailureKey, SendResult],
+    ) -> None:
+        ledger = self.ledger
+        key = delivery_key(item)
+        if ledger is None or self.delivery.outbox is None:
+            # Without persistent transport deduplication an interruption is ambiguous.
+            if ledger is None or ledger.claim_notification(key):
+                await self._notify_content_delivery_failure(item, author_mid, failures)
+            return
+        if ledger.notification_recorded(key):
+            return
+        # A crash after handoff reuses the same per-recipient outbox task.
+        await self._notify_content_delivery_failure(item, author_mid, failures)
+        ledger.claim_notification(key)
 
     def _stage_delivery(self, dynamic_id: str, stage: str) -> ProactiveMessageDelivery:
         if self.ledger is None:
@@ -764,6 +799,11 @@ class BilibiliDynamicOutboundSender:
             ),
             subscription_key=FULL_DYNAMIC_CONTENT_FAILURE_SUBSCRIPTION_KEY,
             action_name=FULL_DYNAMIC_CONTENT_FAILURE_ACTION,
+            intent=DeliveryIntent(
+                f"bilibili:terminal:{delivery_key(item)}",
+                time.time() + 86400,
+                feature="admin_notice",
+            ),
             diagnostic=delivery_notices.failure_context(item, author_mid, failures),
         )
 
