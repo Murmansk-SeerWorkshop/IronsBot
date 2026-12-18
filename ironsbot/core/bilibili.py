@@ -253,12 +253,9 @@ class BiliFilterConfig(BaseModel):
     )
 
 
-class BiliDynamicCategoryConfig(BaseModel):
-    """A configurable content category for one monitored Bilibili account."""
-
+class _CategoryPatterns(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    label: str = Field(min_length=1)
     patterns: NormalizedStringList = Field(min_length=1)
 
     @field_validator("patterns")
@@ -272,6 +269,35 @@ class BiliDynamicCategoryConfig(BaseModel):
             msg = f"bilibili.category_subscriptions has invalid regex {invalid!r}"
             raise ValueError(msg)
         return values
+
+
+class BiliCategoryWindow(_CategoryPatterns):
+    weekdays: list[Literal["mon", "tue", "wed", "thu", "fri", "sat", "sun"]] = Field(
+        min_length=1
+    )
+    start: str
+    end: str
+
+    @field_validator("start", "end")
+    @classmethod
+    def validate_time(cls, value: str) -> str:
+        return normalize_daily_time_with_seconds(
+            value, error_message="category window requires HH:MM or HH:MM:SS"
+        )
+
+    @model_validator(mode="after")
+    def validate_duration(self) -> BiliCategoryWindow:
+        if self.start == self.end:
+            msg = "category window cannot be empty"
+            raise ValueError(msg)
+        return self
+
+
+class BiliDynamicCategoryConfig(_CategoryPatterns):
+    """A configurable content category for one monitored Bilibili account."""
+
+    label: str = Field(min_length=1)
+    windows: list[BiliCategoryWindow] = Field(default_factory=list)
 
 
 class BiliAccountCategorySubscriptionConfig(BaseModel):
