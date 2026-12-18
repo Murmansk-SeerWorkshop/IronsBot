@@ -48,6 +48,78 @@ async def test_bad_local_resource_is_local_and_does_not_raise(
     assert await reader(url) in (None, b"", "")
 
 
+def test_native_callback_survives_request_timeout(tmp_path: Path) -> None:
+    font_dir = "C:/Windows/Fonts" if sys.platform == "win32" else "/usr/share/fonts"
+    (tmp_path / "fonts.conf").write_text(
+        f"<fontconfig><dir>{font_dir}</dir>"
+        f"<cachedir>{tmp_path.as_posix()}/font-cache</cachedir></fontconfig>",
+        encoding="utf-8",
+    )
+    script = r"""
+import asyncio
+from ironsbot.app.lifecycle import TaskOwner
+from ironsbot.integrations.litehtml import initialize_fontconfig, render_html
+from ironsbot.services.seer.render_coordinator import RenderCoordinator
+from ironsbot.services.seer.render_pipeline import RenderFailureError
+
+async def main():
+    owner = TaskOwner()
+    started, release = asyncio.Event(), asyncio.Event()
+    async def css(url):
+        return ""
+    async def image(url):
+        started.set()
+        await release.wait()
+        return png
+    async def render(path, name, values, **kwargs):
+        body = '<img src="test.png">' if name in {"slow", "stuck"} else 'test'
+        return await render_html('<body style="width:100px">'+body+'</body>',
+            base_url="https://example.invalid/", max_width=100, allow_refit=False,
+            img_fetch_fn=image, css_fetch_fn=css,
+            resource_timeout=0.8 if name == "stuck" else 10)
+    gate = RenderCoordinator(render, 10, spawn_native=owner.create_draining)
+    png = await gate.render("", "normal", {})
+    assert png.startswith(b"\x89PNG")
+    gate.timeout_seconds = 0.5
+    try:
+        await gate.render("", "slow", {})
+    except RenderFailureError as error:
+        assert error.result.exception_type == "TimeoutError" and started.is_set()
+    else:
+        raise AssertionError("expected timeout")
+    gate.timeout_seconds = 10
+    queued = asyncio.create_task(gate.render("", "next", {}))
+    await asyncio.sleep(0.1)
+    assert not queued.done()
+    release.set()
+    assert await queued == png
+    started.clear()
+    release.clear()
+    gate.timeout_seconds = 0.5
+    try:
+        await gate.render("", "stuck", {})
+    except RenderFailureError as error:
+        assert error.result.exception_type == "TimeoutError" and started.is_set()
+    else:
+        raise AssertionError("expected stuck callback to outlive caller")
+    gate.timeout_seconds = 5
+    assert await gate.render("", "recovered", {}) == png
+    await asyncio.wait_for(owner.cancel_all(), 2)
+    assert not owner.tasks
+
+initialize_fontconfig()
+asyncio.run(main())
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        check=False,
+        timeout=40,
+        env={**os.environ, "FONTCONFIG_FILE": str(tmp_path / "fonts.conf")},
+    )
+    assert result.returncode == 0, result.stderr
+
+
 @pytest.mark.skipif(
     os.environ.get("IRONSBOT_NATIVE_RENDER_TESTS") != "1",
     reason="opt-in exact native PNG comparison with the pinned upstream API",
