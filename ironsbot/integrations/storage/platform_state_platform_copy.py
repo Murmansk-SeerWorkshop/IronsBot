@@ -497,7 +497,8 @@ def platform_account_id(
     location: str,
 ) -> str:
     column = f"{prefix}_account_id"
-    if column in row and row[column] not in {None, ""}:
+    columns = row.keys()  # sqlite3.Row membership tests values, not column names.
+    if column in columns and row[column] not in {None, ""}:
         return str(row[column])
     if platform != Platform.QQ_OFFICIAL.value:
         return ""

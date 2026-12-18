@@ -69,6 +69,32 @@ def test_offline_conflicts_report_all_tables_before_any_writes(
     assert path.read_bytes() == before
 
 
+@pytest.mark.parametrize("platform", ["onebot", "qq_official"])
+def test_migration_preserves_existing_delivery_accounts(
+    tmp_path: Path, platform: str
+) -> None:
+    path = tmp_path / "state/qq_state.sqlite"
+    _execute(
+        path,
+        (
+            "CREATE TABLE push_unsubscriptions(conversation_platform,"
+            "conversation_account_id, conversation_kind, conversation_id,"
+            "subscription_key, feature, created_at)",
+            "INSERT INTO push_unsubscriptions VALUES "
+            f"('{platform}','a','private','1001','daily','news','old'),"
+            f"('{platform}','b','private','1002','weekly','news','old')",
+        ),
+    )
+    migrate_platform_state_identities(
+        data_root=tmp_path, qq_official_account_id="fallback", apply=True
+    )
+    with sqlite3.connect(path) as connection:
+        assert connection.execute(
+            "SELECT conversation_id, conversation_account_id "
+            "FROM push_unsubscriptions ORDER BY conversation_id"
+        ).fetchall() == [("1001", "a"), ("1002", "b")]
+
+
 def test_mention_collision_uses_source_group_not_mentioned_actor(
     tmp_path: Path,
 ) -> None:
