@@ -324,7 +324,7 @@ jobs:
                   publish() {
                       local tag="$1" repo="${1%:*}" digest
                       docker tag "$CANDIDATE_ID" "$tag"
-                      if [[ "$tag" != *":sha-$GITHUB_SHA" ]]; then
+                      if [[ "$GITHUB_REF" == refs/heads/main && "$tag" != *":sha-$GITHUB_SHA" ]]; then
                           local current
                           read -r current _ < <(git ls-remote --exit-code origin refs/heads/main)
                           test "$current" = "$GITHUB_SHA"
