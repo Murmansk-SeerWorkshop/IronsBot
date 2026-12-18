@@ -169,7 +169,9 @@ def test_recovery_uses_only_registered_untampered_package(
         sys.modules.pop(key, None)
 
 
-@pytest.mark.parametrize("failure", ["factory", "registration", "incompatible", "exit"])
+@pytest.mark.parametrize(
+    "failure", ["factory", "registration", "incompatible", "exit", "host_rollback"]
+)
 def test_extension_process_recovery(tmp_path: Path, failure: str) -> None:
     root = tmp_path / "data/private_extensions"
     (tmp_path / "bot.toml").write_text(
@@ -184,6 +186,8 @@ def stop(*args, **kwargs):
     assert "docker_update" in names
     stage = os.getenv("_IRONSBOT_EXTENSION_RECOVERY", "initial")
     result = "private" if "private_test" in names else "public"
+    if "new_only" in names:
+        result = "new"
     pathlib.Path("started").write_text(stage + ":" + result)
 uvicorn.run = stop
 if os.getenv("FAIL_REGISTRATION"):
@@ -191,7 +195,7 @@ if os.getenv("FAIL_REGISTRATION"):
     install = Application.install
     def reject(self, router):
         install(self, router)
-        if any(p.id == "private_test" for p in self.contributions):
+        if any(p.id == os.environ["FAIL_REGISTRATION"] for p in self.contributions):
             raise RuntimeError("incompatible")
     Application.install = reject
 """,
@@ -225,11 +229,26 @@ if os.getenv("FAIL_REGISTRATION"):
         assert result.returncode == 0, result.stderr
         assert started.read_text() == expected
 
-    if failure in {"factory", "incompatible", "exit"}:
+    if failure == "host_rollback":
+        install_private_extension_archive(_package_archive(), root)
+        run("initial:private")
+        plugin = root / "current/ironsbot_private_lineup/plugin.py"
+        plugin.write_text(plugin.read_text().replace("private_test", "new_only"))
+        run("initial:new")
+        run("initial:new")
+        env["FAIL_REGISTRATION"] = "new_only"
+        run("previous:private")
+        latest = (root / ".verified-extension").read_text(encoding="ascii")
+        previous = (root / f".predecessor-{latest}").read_text(encoding="ascii")
+        old_plugin = root / f".verified-{previous}/ironsbot_private_lineup/plugin.py"
+        old_plugin.write_text("raise RuntimeError", encoding="utf-8")
+        env[private_extensions.RECOVERY_ENV] = "previous"
+        run("previous:public")
+    elif failure in {"factory", "incompatible", "exit"}:
         install_private_extension_archive(_package_archive(), root)
         run("initial:private")
         if failure == "incompatible":
-            env["FAIL_REGISTRATION"] = "1"
+            env["FAIL_REGISTRATION"] = "private_test"
         install_private_extension_archive(_package_archive(factory="missing"), root)
         if failure == "exit":
             plugin = root / "current/ironsbot_private_lineup/plugin.py"
@@ -293,6 +312,37 @@ def test_directory_switch_failure_preserves_current_package(
         "ironsbot_private_lineup.plugin:plugin_contribution",
     )
     assert not list(tmp_path.glob(".previous-*"))
+
+
+@pytest.mark.parametrize("interrupt_write", [True, False])
+def test_publication_preserves_valid_predecessor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, interrupt_write: bool
+) -> None:
+    config = PrivateExtensionsConfig(enabled=True, data_path=str(tmp_path))
+    monkeypatch.delenv(private_extensions.RECOVERY_ENV, raising=False)
+    replace = Path.replace
+
+    def interrupt(path: Path, target: Path) -> Path:
+        if target.name == ".verified-extension":
+            raise OSError
+        return replace(path, target)
+
+    for name in ("first", "second", "third"):
+        install_private_extension_archive(
+            _package_archive(module=f"ironsbot_private_{name}.plugin"), tmp_path
+        )
+        if name == "third":
+            if interrupt_write:
+                monkeypatch.setattr(Path, "replace", interrupt)
+            else:
+                package = next(tmp_path.glob(".verified-*/ironsbot_private_second"))
+                (package / "plugin.py").write_text("tampered", encoding="utf-8")
+        PrivateExtensionCatalog.from_config(config).remember_verified()
+    latest = "second" if interrupt_write else "third"
+    for mode, name in (("verified", latest), ("previous", "first")):
+        monkeypatch.setenv(private_extensions.RECOVERY_ENV, mode)
+        recovered = PrivateExtensionCatalog.from_config(config)
+        assert recovered.entry_points[0].module == f"ironsbot_private_{name}.plugin"
 
 
 def test_failed_rollback_retains_valid_backup(
