@@ -2,7 +2,7 @@ import asyncio
 import json
 
 import httpx
-from pytest import MonkeyPatch
+from pytest import LogCaptureFixture, MonkeyPatch
 from typing_extensions import Self
 
 from ironsbot.integrations.http.ai import (
@@ -63,6 +63,28 @@ def test_ai_api_success(monkeypatch: MonkeyPatch) -> None:
     assert result.ok
     assert result.status_code == HTTP_OK
     assert result.reply == "OK"
+
+
+def test_provider_errors_do_not_retain_or_log_response_bodies(
+    caplog: LogCaptureFixture,
+) -> None:
+    secret = "synthetic-secret-and-user-prompt"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if json.loads(request.content)["model"] == "primary":
+            return httpx.Response(500, json={"error": {"message": secret}})
+        return httpx.Response(200, text=secret)
+
+    async def run() -> AiResponseResult:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await HttpAiCompletionClient(
+                client, configured_ai_config(models=("primary", "backup"))
+            ).complete([{"role": "user", "content": secret}])
+
+    result = asyncio.run(run())
+    assert result.error_kind == "invalid_json"
+    assert "HTTP=500" in caplog.text
+    assert secret not in caplog.text + repr(result)
 
 
 def test_ai_completion_uses_fallback_models_in_order() -> None:

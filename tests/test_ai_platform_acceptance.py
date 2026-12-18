@@ -265,9 +265,7 @@ async def test_ai_error_visibility_and_restricted_admin_notice(
         [],
         transport=transport,
         features=features,
-        result=AiResponseResult(
-            status_code=500, error_kind="http", error_detail="test"
-        ),
+        result=AiResponseResult(status_code=500, error_kind="http"),
     )
     reply = await service.chat_reply(actor=ACTOR, conversation=GROUP, prompt="query")
     assert reply == (REQUEST_FAILED_REPLY if admin else None)
@@ -300,7 +298,6 @@ async def test_ai_failure_notifies_only_official_admin_targets(
         result=AiResponseResult(
             status_code=500,
             error_kind="http",
-            error_detail="test failure",
         ),
     )
 
