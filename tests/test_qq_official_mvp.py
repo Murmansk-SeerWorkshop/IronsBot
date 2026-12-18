@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sqlite3
 import subprocess
 import sys
 from dataclasses import replace
@@ -3749,7 +3750,23 @@ def test_c2c_identity_uses_user_openid() -> None:
     assert incoming.reply_deadline.isoformat() == "2099-01-01T01:00:00+08:00"
 
 
-def test_bootstrap_constructs_qq_official_sdk_runtime(tmp_path: Path) -> None:
+@pytest.mark.parametrize("legacy", [False, True])
+def test_bootstrap_constructs_qq_official_sdk_runtime(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, legacy: bool
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    old_state = tmp_path / "data/state/qq_state.sqlite"
+    if legacy:
+        old_state.parent.mkdir(parents=True)
+        with sqlite3.connect(old_state) as db:
+            db.execute("CREATE TABLE player_bindings(qq_user_id INTEGER)")
+        db.close()
+        monkeypatch.setenv("QQ_OFFICIAL_APP_ID_OTHER", "99999")
+        monkeypatch.setenv("APP_SECRET_99999", "unrelated-test-value")
+        monkeypatch.setenv("ONEBOT_TRUSTED_BOT_IDS", "99999")
+    before = old_state.read_bytes() if legacy else None
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
     config_path = tmp_path / "ironsbot.toml"
     config_path.write_text(
         """
@@ -3778,12 +3795,18 @@ check_on_startup = false
 """.strip(),
         encoding="utf-8",
     )
-    environment = os.environ.copy()
+    environment = {
+        key: os.environ[key]
+        for key in ("SYSTEMROOT", "PATH", "TEMP", "TMP", "TMPDIR")
+        if key in os.environ
+    }
     environment.update(
         {
             "APP_CONFIG_PATH": str(config_path),
             "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
             "APP_SECRET_10001": "example-secret",
+            "ENVIRONMENT": "test",
+            "PYTHONUTF8": "1",
         }
     )
     result = subprocess.run(
@@ -3791,6 +3814,9 @@ check_on_startup = false
             sys.executable,
             "-c",
             (
+                "import os; "
+                "assert 'APP_SECRET_99999' not in os.environ; "
+                "assert 'ONEBOT_TRUSTED_BOT_IDS' not in os.environ; "
                 "from ironsbot.app.bootstrap import bootstrap; "
                 "app = bootstrap(); "
                 "assert app.onebot_transport is not None; "
@@ -3800,7 +3826,7 @@ check_on_startup = false
                 "print('QQ_OFFICIAL_BOOTSTRAP_OK')"
             ),
         ],
-        cwd=tmp_path,
+        cwd=runtime,
         env=environment,
         capture_output=True,
         text=True,
@@ -3812,6 +3838,7 @@ check_on_startup = false
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "QQ_OFFICIAL_BOOTSTRAP_OK" in result.stdout
+    assert (old_state.read_bytes() if old_state.exists() else None) == before
 
 
 def test_qq_official_quoted_command_is_dispatched() -> None:
