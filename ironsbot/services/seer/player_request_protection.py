@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import suppress
 from dataclasses import dataclass
 from math import ceil
 from time import monotonic
@@ -142,7 +143,12 @@ class PlayerRequestProtectionService:
                     self._promote(existing, request_priority)
                 await send_request_feedback(queued=False)
                 try:
-                    return cast("T", await asyncio.shield(existing.future))
+                    return cast(
+                        "T",
+                        await self._await_shared(
+                            existing, drain_on_cancel=cancel_unshared
+                        ),
+                    )
                 except Exception:
                     if (
                         joined_background
@@ -156,6 +162,7 @@ class PlayerRequestProtectionService:
                             background=False,
                             timeout_seconds=timeout_seconds,
                             semantic_request=semantic_request,
+                            cancel_unshared=cancel_unshared,
                             _retry_after_background_failure=False,
                         )
                     raise
@@ -200,7 +207,24 @@ class PlayerRequestProtectionService:
         )
         if cancel_unshared and request_key is None:
             return cast("T", await self._await_exclusive(item))
-        return cast("T", await asyncio.shield(item.future))
+        return cast(
+            "T", await self._await_shared(item, drain_on_cancel=cancel_unshared)
+        )
+
+    @staticmethod
+    async def _await_shared(item: _QueuedRequest, *, drain_on_cancel: bool) -> Any:
+        try:
+            return await asyncio.shield(item.future)
+        except asyncio.CancelledError:
+            # Keep quota ownership until the shared operation finishes, without
+            # cancelling the result another caller is waiting for.
+            if drain_on_cancel:
+                while not item.future.done():
+                    with suppress(asyncio.CancelledError):
+                        await asyncio.wait({item.future})
+                if not item.future.cancelled():
+                    item.future.exception()
+            raise
 
     async def _await_exclusive(self, item: _QueuedRequest) -> Any:
         try:
