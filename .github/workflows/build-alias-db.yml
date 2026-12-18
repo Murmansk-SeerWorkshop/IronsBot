@@ -23,7 +23,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
         with:
-          ref: main
+          ref: ${{ github.sha }}
 
       - name: Setup Python
         uses: actions/setup-python@v7
@@ -31,12 +31,17 @@ jobs:
           python-version: "3.x"
 
       - name: Sync alias tables
+        id: sync
         run: python scripts/sync_alias_tables.py
 
       - name: Build alias database
-        run: python scripts/build_alias_db.py
+        run: |
+          python scripts/build_alias_db.py
+          sha256sum --check aliases-data.sqlite.sha256
+          test -n "${{ steps.sync.outputs.pet_source }}"
 
       - name: Upload to Release
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
         uses: softprops/action-gh-release@v2
         with:
           tag_name: alias-db-latest
@@ -45,8 +50,8 @@ jobs:
           body: |
             Automatically built alias SQLite database for IronsBot.
 
-            Upstream source: `Nattsu39/IronsBot/tables/pet_aliases.csv`
-            Custom source: `tables_custom/pet_aliases.csv`
+            Pet alias base: `${{ steps.sync.outputs.pet_source }}`
+            Custom sources: `tables_custom/*.csv`
             Commit: ${{ github.sha }}
           files: |
             aliases-data.sqlite
