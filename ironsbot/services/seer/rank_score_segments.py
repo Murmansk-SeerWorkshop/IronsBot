@@ -81,8 +81,12 @@ async def _populate_score_miss_proof_from_online_page(  # noqa: PLR0913
             phase="score_probe",
         )
     ]
+    if len(pages) > 1 and (len(pages[0].items) != page_size or not pages[1].items):
+        raise RankPageConflictError
+    items = [item for page in pages for item in page.items]
+    RankPageSequence().include((int(item.id), int(item.score)) for item in items)
     proof = deps.score_miss_proof_from_page(
-        items=[item for page in pages for item in page.items],
+        items=items,
         page_start=starts[0],
         target_score=target_score,
         fetched_at=min(page.fetched_at for page in pages),

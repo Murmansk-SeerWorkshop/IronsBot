@@ -20,7 +20,10 @@ from ironsbot.services.seer.rank_pagination import (
     RankPageConflictError,
     RankPageSequence,
 )
-from ironsbot.services.seer.rank_score_helpers import validate_score_sample
+from ironsbot.services.seer.rank_score_helpers import (
+    score_miss_proof_from_page,
+    validate_score_sample,
+)
 from ironsbot.services.seer.rank_score_lookup import find_rank_by_score
 from ironsbot.services.seer.rank_score_search import (
     DescendingScoreRange,
@@ -475,6 +478,57 @@ async def test_score_service_preserves_search_completion(stage: str) -> None:
         assert not result.items and result.boundary_score is not None
     else:
         assert not result.items
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["short", "duplicate", "valid"])
+async def test_cross_page_gap_needs_adjacent_players(
+    change: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "ironsbot.services.seer.rank_score_segments.locate_descending_score_range",
+        AsyncMock(
+            return_value=DescendingScoreRange(
+                last_index=3, insertion_index=2, boundary_score=70
+            )
+        ),
+    )
+
+    async def page(*_args: object, start: int, **_kwargs: object) -> RankPageResult:
+        entries = [
+            RankEntry(i, "player", 100 - i * 10) for i in range(start, start + 2)
+        ]
+        if start == 0 and change == "short":
+            entries.pop()
+        if start and change == "duplicate":
+            entries[0] = RankEntry(1, "duplicate", 80)
+        return RankPageResult(entries, OBSERVED_AT)
+
+    query = fetch_rank_score_segment(
+        None,
+        key=17,
+        sub_key=0,
+        title="rank",
+        score_name="score",
+        target_score=85,
+        deps=RankScoreSegmentDependencies(
+            score_search_limit=lambda _: 4,
+            rank_page_size=lambda: 2,
+            rank_page_start=lambda i: i // 2 * 2,
+            cached_score_candidate_page_starts=lambda **_: [],
+            fetch_cached_candidates=AsyncMock(return_value=None),
+            score_search_probe_limit=lambda _: PROBE_LIMIT,
+            score_search_tie_page_limit=lambda: 2,
+            fetch_rank_page_result=page,
+            score_miss_proof_from_page=score_miss_proof_from_page,
+        ),
+    )
+    if change == "valid":
+        result = await query
+        assert result.higher_gap and result.lower_gap
+    else:
+        with pytest.raises(RankPageConflictError):
+            await query
 
 
 def test_score_search_limits_respect_config_bounds() -> None:
