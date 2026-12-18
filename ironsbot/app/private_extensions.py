@@ -50,7 +50,6 @@ PRIVATE_EXTENSIONS_MANIFEST = "pyproject.toml"
 PRIVATE_EXTENSIONS_CURRENT_DIRECTORY = "current"
 RECOVERY_ENV = "_IRONSBOT_EXTENSION_RECOVERY"
 _VERIFIED = ".verified-extension"
-_PREVIOUS = ".previous-extension"
 MAX_PRIVATE_EXTENSION_ARCHIVE_BYTES = 16 * 1024 * 1024
 _DIRECTORY_MOVE_ATTEMPTS = 3
 _DIRECTORY_MOVE_RETRY_SECONDS = 0.1
@@ -157,15 +156,19 @@ class PrivateExtensionCatalog:
             current = cls._read_package(base / PRIVATE_EXTENSIONS_CURRENT_DIRECTORY)
             if current.entry_points:
                 return current
-        for marker in (_VERIFIED, _PREVIOUS):
-            if mode == "previous" and marker == _VERIFIED:
+        latest = _verified_digest(base / _VERIFIED)
+        if not latest:
+            return current
+        for stage, expected in (
+            ("verified", latest),
+            ("previous", _verified_digest(base / f".predecessor-{latest}")),
+        ):
+            if mode == "previous" and stage == "verified":
                 continue
-            expected = _verified_digest(base / marker)
             if expected:
                 candidate = cls._read_package(base / f".verified-{expected}", expected)
                 if candidate.entry_points:
-                    if marker == _PREVIOUS:
-                        candidate._reason = "previous"
+                    candidate._reason = stage
                     return candidate
         return current
 
@@ -216,9 +219,9 @@ class PrivateExtensionCatalog:
                     base / f".verified-{previous}", previous
                 ).entry_points
             ):
-                # Save the prior registered package before publishing the new one.
+                # The active pair remains reachable until the final atomic replace.
                 pointer.write_text(previous, encoding="ascii")
-                pointer.replace(base / _PREVIOUS)
+                pointer.replace(base / f".predecessor-{self._digest}")
             pointer.write_text(self._digest, encoding="ascii")
             pointer.replace(base / _VERIFIED)
         except (PrivateExtensionError, OSError, ValueError) as error:
@@ -234,7 +237,9 @@ class PrivateExtensionCatalog:
             return "disabled"
         if self._reason != "verified":
             return "verified"
-        if self._root and _verified_digest(self._root.parent / _PREVIOUS):
+        if self._root and _verified_digest(
+            self._root.parent / f".predecessor-{self._digest}"
+        ):
             return "previous"
         return "disabled"
 
