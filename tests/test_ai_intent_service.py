@@ -172,6 +172,8 @@ async def test_manual_promotion_direct_request(text: str) -> None:
         "我分享手册链接",
         "我发手册链接",
         "我提供手册地址",
+        "请问我发手册链接可以吗",
+        "可以我分享手册链接吗",
     ],
 )
 def test_manual_discussion_is_not_a_request(text: str) -> None:
