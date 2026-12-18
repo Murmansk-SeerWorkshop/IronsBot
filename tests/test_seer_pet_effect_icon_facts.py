@@ -1,8 +1,9 @@
 from typing import TYPE_CHECKING
 
 import pytest
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 from sqlalchemy.orm import Session
+from sqlmodel import create_engine
 
 from ironsbot.integrations.seer_data.pet_display_data import (
     _build_effect_views,
