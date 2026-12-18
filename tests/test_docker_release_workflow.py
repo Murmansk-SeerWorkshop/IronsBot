@@ -33,6 +33,16 @@ CURRENT_ACTION_MAJORS = {
 PIP_AUDIT_TIMEOUT_MINUTES = 10
 
 
+def test_compose_only_passes_declared_variables() -> None:
+    services = yaml.safe_load((ROOT / "docker-compose.yml").read_text())["services"]
+    assert all("env_file" not in service for service in services.values())
+    bot = services["ironsbot"]["environment"]
+    assert "NAPCAT_WEB_TOKEN" not in bot
+    for line in (ROOT / ".env.example").read_text(encoding="utf-8").splitlines():
+        if line and not line.startswith("#") and "=" in line:
+            assert line.split("=", 1)[0] in bot
+
+
 def test_compose_isolates_napcat_credentials_and_routes(tmp_path: Path) -> None:
     docker = shutil.which("docker")
     if not docker:
@@ -41,12 +51,17 @@ def test_compose_isolates_napcat_credentials_and_routes(tmp_path: Path) -> None:
 
     shutil.copyfile(ROOT / "docker-compose.yml", tmp_path / "compose.yml")
     (tmp_path / ".env.prod").write_text(
-        "APP_SECRET_10001=official\nAI_KEY_TEST=ai\nONEBOT_ACCESS_TOKEN=shared\n",
+        "APP_SECRET_10001=official\nAI_KEY_DEEPSEEK=ai\nONEBOT_ACCESS_TOKEN=shared\n"
+        "SEER_PASSWORD_123456789=player\nUNRELATED_TOKEN=unused\n"
+        "NAPCAT_WEB_TOKEN=from-file\nONEBOT_SECRET=signature\n",
         encoding="utf-8",
     )
-    env = {**os.environ, "NAPCAT_WEB_TOKEN": "web"}
-    env.pop("ONEBOT_ACCESS_TOKEN", None)
-    env.pop("IRONSBOT_PORT", None)
+    env = {
+        key: os.environ[key]
+        for key in ("PATH", "HOME", "SYSTEMROOT", "USERPROFILE")
+        if key in os.environ
+    }
+    env["NAPCAT_WEB_TOKEN"] = "web"
     for port in ("8080", "9090"):
         if port != "8080":
             env["IRONSBOT_PORT"] = port
@@ -71,8 +86,15 @@ def test_compose_isolates_napcat_credentials_and_routes(tmp_path: Path) -> None:
         services = json.loads(output)["services"]
         bot = services["ironsbot"]["environment"]
         napcat = services["napcat"]["environment"]
-        assert bot["APP_SECRET_10001"] == "official" and bot["AI_KEY_TEST"] == "ai"
-        assert "APP_SECRET_10001" not in napcat and "AI_KEY_TEST" not in napcat
+        for key, expected in {
+            "APP_SECRET_10001": "official",
+            "AI_KEY_DEEPSEEK": "ai",
+            "SEER_PASSWORD_123456789": "player",
+            "ONEBOT_SECRET": "signature",
+        }.items():
+            assert bot[key] == expected and key not in napcat
+        assert "UNRELATED_TOKEN" not in bot and "UNRELATED_TOKEN" not in napcat
+        assert bot.get("ONEBOT_ENABLED") is None
         assert "NAPCAT_WEB_TOKEN" not in bot and napcat["NAPCAT_WEB_TOKEN"] == "web"
         assert (
             bot["ONEBOT_ACCESS_TOKEN"] == napcat["NAPCAT_REVERSE_WS_TOKEN"] == "shared"
