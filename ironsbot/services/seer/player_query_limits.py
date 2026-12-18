@@ -83,6 +83,9 @@ class RankReservation:
     actor: ActorRef
     limit: int
     allowed: bool
+    scope: PlayerQueryQuotaScope
+    player_id: int
+    action_key: str
 
 
 class PlayerQueryQuotaService:
@@ -117,28 +120,60 @@ class PlayerQueryQuotaService:
             self._config.superuser_bypass and self._features.is_actor_superuser(actor)
         ):
             return None
-        today = self._today()
         limit = (
             self._config.unbound_daily_limit
             if self._bindings.get(actor).player_id is None
             else self._config.bound_default_daily_limit
         )
+        return self._reserve(actor, ("rank", 0, "range_score", limit))
+
+    def reserve_player_rank(
+        self, actor: ActorRef, player_id: int, action_key: str
+    ) -> RankReservation | None:
+        if not self._config.enabled or (
+            self._config.superuser_bypass and self._features.is_actor_superuser(actor)
+        ):
+            return None
+        return self._reserve(
+            actor,
+            self._quota_key(actor=actor, player_id=player_id, action_key=action_key),
+        )
+
+    def _pending_count(
+        self, actor: ActorRef, today: date, key: tuple[PlayerQueryQuotaScope, int, str]
+    ) -> int:
+        if not self._pending_ranks:
+            return 0
         principal = self._store.principal_for(actor)
-        pending = sum(
+        return sum(
             item.local_date == today
+            and (item.scope, item.player_id, item.action_key) == key
             and self._store.principal_for(item.actor) == principal
             for item in self._pending_ranks
         )
+
+    def _reserve(
+        self, actor: ActorRef, key: tuple[PlayerQueryQuotaScope, int, str, int]
+    ) -> RankReservation:
+        scope, player_id, action_key, limit = key
+        today = self._today()
+        pending = self._pending_count(actor, today, (scope, player_id, action_key))
         usage = self._store.status(
             local_date=today,
             actor=actor,
-            scope="rank",
-            player_id=0,
-            action_key="range_score",
+            scope=scope,
+            player_id=player_id,
+            action_key=action_key,
             limit=limit,
         )
         ticket = RankReservation(
-            today, actor, limit, usage.used_count + pending < limit
+            today,
+            actor,
+            limit,
+            usage.used_count + pending < limit,
+            scope,
+            player_id,
+            action_key,
         )
         if ticket.allowed:
             self._pending_ranks.add(ticket)
@@ -150,14 +185,16 @@ class PlayerQueryQuotaService:
         self._pending_ranks.remove(ticket)
         # Yesterday's liability expires with its bucket; never recreate old rows.
         if charge and ticket.local_date == self._today():
-            self._store.consume(
+            usage = self._store.consume(
                 local_date=ticket.local_date,
                 actor=ticket.actor,
-                scope="rank",
-                player_id=0,
-                action_key="range_score",
+                scope=ticket.scope,
+                player_id=ticket.player_id,
+                action_key=ticket.action_key,
                 limit=ticket.limit,
             )
+            if not usage.allowed:
+                raise PlayerQueryQuotaExceededError("额度结算冲突，请检查当日用量。")
 
     def check(
         self,
@@ -165,6 +202,7 @@ class PlayerQueryQuotaService:
         actor: ActorRef,
         player_id: int,
         action_key: str,
+        include_pending: bool = True,
     ) -> PlayerQueryQuotaDecision:
         if not self._config.enabled:
             return PlayerQueryQuotaDecision(allowed=True)
@@ -176,15 +214,23 @@ class PlayerQueryQuotaService:
             player_id=player_id,
             action_key=action_key,
         )
+        today = self._today()
         usage = self._store.status(
-            local_date=self._today(),
+            local_date=today,
             actor=actor,
             scope=scope,
             player_id=storage_player_id,
             action_key=storage_action_key,
             limit=limit,
         )
-        if usage.allowed:
+        pending = (
+            self._pending_count(
+                actor, today, (scope, storage_player_id, storage_action_key)
+            )
+            if include_pending
+            else 0
+        )
+        if usage.allowed and usage.used_count + pending < limit:
             return PlayerQueryQuotaDecision(allowed=True)
         return PlayerQueryQuotaDecision(
             allowed=False,
@@ -212,13 +258,17 @@ class PlayerQueryQuotaService:
             player_id=player_id,
             action_key=action_key,
         )
+        today = self._today()
+        pending = self._pending_count(
+            actor, today, (scope, storage_player_id, storage_action_key)
+        )
         usage = self._store.consume(
-            local_date=self._today(),
+            local_date=today,
             actor=actor,
             scope=scope,
             player_id=storage_player_id,
             action_key=storage_action_key,
-            limit=limit,
+            limit=max(0, limit - pending),
         )
         if usage.allowed:
             return PlayerQueryQuotaDecision(allowed=True)
@@ -227,7 +277,7 @@ class PlayerQueryQuotaService:
             message=self._exhausted_message(
                 scope=scope,
                 player_id=player_id,
-                limit=usage.limit,
+                limit=limit,
             ),
         )
 

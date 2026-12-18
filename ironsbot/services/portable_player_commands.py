@@ -383,11 +383,16 @@ async def _beast_rank_reply(
         for reply in replies:
             reply.delivered()
 
+    def finished() -> None:
+        for reply in replies:
+            reply.finished()
+
     return PortableReply(
         OutboundMessage.from_text(
             "【神兽榜】\n\n" + "\n\n".join(reply.message for reply in replies)
         ),
         on_delivered=delivered,
+        on_finished=finished,
     )
 
 

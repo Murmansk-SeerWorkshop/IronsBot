@@ -245,6 +245,9 @@ class _PreparedRankReply:
     def delivered(self) -> None:
         self.deliveries.append(self.delivery)
 
+    def finished(self) -> None:
+        pass
+
 
 def _resolver(*, target_binding: int | None = 800001) -> PlayerIdResolver:
     def lookup(
