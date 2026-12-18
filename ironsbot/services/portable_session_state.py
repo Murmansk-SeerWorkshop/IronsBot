@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from collections import OrderedDict
 from contextvars import ContextVar
 from dataclasses import replace
 from secrets import token_urlsafe
@@ -28,6 +29,7 @@ if TYPE_CHECKING:
 
     from ironsbot.core.message_input import MessageInputContext
     from ironsbot.core.outbound import OutboundMessage, SendResult
+    from ironsbot.core.platform import ConversationRef
     from ironsbot.services.portable_interactions import PortableInteractions
     from ironsbot.services.portable_query_types import (
         MenuAccess,
@@ -38,6 +40,7 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 _MENU_ACCESS: ContextVar[MenuAccess | None] = ContextVar("menu_access", default=None)
 _MIN_QUOTED_MENU_LENGTH = 40
+_RECENT_MENU_RECEIPTS = 4096
 
 
 def _menu_text(value: str) -> str:
@@ -58,6 +61,9 @@ class PortableSessionState:
         self._ttl_seconds = ttl_seconds
         self._now = now
         self._pending: dict[_SessionKey, _PendingSelection | _PendingTextInput] = {}
+        self._receipts: OrderedDict[tuple[ConversationRef, str, str], None] = (
+            OrderedDict()
+        )
         self._reservations: dict[_SessionKey, _PendingResponseReservation] = {}
         self.access_resolver: Callable[[MessageInputContext], MenuAccess] | None = None
         self.explicit_command: Callable[[MessageInputContext], bool] | None = None
@@ -86,6 +92,13 @@ class PortableSessionState:
             if result.message_id
             else frozenset()
         )
+        if context.message.platform is Platform.QQ_OFFICIAL:
+            for anchor in anchor_ids:
+                receipt = (key[1], key[2], anchor)
+                self._receipts[receipt] = None
+                self._receipts.move_to_end(receipt)
+                if len(self._receipts) > _RECENT_MENU_RECEIPTS:
+                    self._receipts.popitem(last=False)
         if isinstance(pending, _PendingSelection):
             prompt_content = (
                 _menu_text(
@@ -146,6 +159,8 @@ class PortableSessionState:
     def _matches_anchor(
         self, pending: _PendingSelection, context: MessageInputContext
     ) -> bool:
+        if context.message.reply_to_is_receipt:
+            return context.message.reply_to_id in pending.anchor_ids
         if context.reply_reference_ids & pending.anchor_ids:
             return True
         quoted = context.message.quoted_content
@@ -155,6 +170,12 @@ class PortableSessionState:
             or not pending.prompt_content
             or len(pending.prompt_content) < _MIN_QUOTED_MENU_LENGTH
             or not _menu_text(quoted).endswith(pending.prompt_content)
+        ):
+            return False
+        _, conversation, account = self._key(context)
+        if any(
+            (conversation, account, ref) in self._receipts
+            for ref in context.reply_reference_ids
         ):
             return False
         matches = [

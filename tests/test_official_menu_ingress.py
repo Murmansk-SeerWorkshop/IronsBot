@@ -53,6 +53,9 @@ def _event(
         elif shape == "mixed":
             raw["message_scene"] = {"ext": ["ref_msg_idx=local-index"]}
             raw["message_reference"] = {"message_id": quote}
+        elif shape == "explicit_content":
+            raw["message_reference"] = {"message_id": "old-id"}
+            raw["msg_elements"] = [{"content": quote}]
         elif shape == "content":
             raw["message_scene"] = {"ext": ["ref_msg_idx=unrelated-index"]}
             raw["msg_elements"] = [{"content": quote}]
@@ -199,6 +202,41 @@ def test_official_quote_content_recovers_missing_platform_anchor() -> None:
         second_owner, second_menu, SendResult(delivered=True, message_id="REST-id-2")
     )
     assert sessions.quoted_owner(quoted) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shape", ["explicit_content", "content"])
+async def test_replaced_menu_rejects_old_receipt_with_identical_text(
+    shape: str,
+) -> None:
+    sessions = PortableQuerySessions()
+    owner = _event("A", "菜单")
+    prompt = (
+        "请选择查询项目，回复序号查看详情。\n"
+        "1. 查看所有可用榜单和分数查询方式\n0. 退出当前查询"
+    )
+    select = AsyncMock(return_value=OutboundMessage.from_text("detail"))
+    for receipt in ("unrelated-index", "local-index"):
+        menu = sessions.offer_menu(
+            owner,
+            PortableMenuSpec(
+                choices=("help",),
+                select=select,
+                prompt=OutboundMessage.from_text(prompt),
+                shareable=True,
+            ),
+        )
+        sessions.record_delivery(
+            owner, menu, SendResult(delivered=True, message_id=receipt)
+        )
+    stale = _event("B", "1", quote=prompt, shape=shape)
+    assert sessions.quoted_owner(stale) is None
+    assert await sessions.select("1", stale) is None
+    select.assert_not_awaited()
+    assert (
+        sessions.quoted_owner(_event("B", "1", quote="old-id", shape="mixed")) is None
+    )
+    assert sessions.quoted_owner(_event("B", "1", quote="local-index")) == owner
 
 
 @pytest.mark.asyncio
