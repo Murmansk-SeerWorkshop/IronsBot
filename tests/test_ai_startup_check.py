@@ -100,8 +100,9 @@ def test_failed_ai_key_check_is_added_to_startup_notice(
     assert "错误编号：" in message and "后台任务：AI启动检查" in message
     assert message.endswith(
         "AI API 检查失败。\n已尝试提供商/模型：test/test-model\n"
-        "详情：test/test-model：认证失败：invalid API key"
+        "详情：test/test-model：HTTP 401 密钥错误或没有接口权限"
     )
+    assert "invalid API key" not in message
 
 
 def test_startup_check_uses_the_first_working_fallback_model(

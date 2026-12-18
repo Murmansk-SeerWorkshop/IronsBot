@@ -115,11 +115,9 @@ async def _main() -> int:
             [
                 "AI API 测试成功",
                 f"提供商：{provider_name}",
-                f"接口：{settings.base_url.rstrip('/')}",
                 f"模型：{settings.model}",
                 f"HTTP：{status}",
                 f"耗时：{result.elapsed_ms} ms",
-                f"回复：{result.reply[:80]}",
             ]
         )
         return 0
@@ -128,7 +126,6 @@ async def _main() -> int:
         [
             "AI API 测试失败",
             f"提供商：{provider_name}",
-            f"接口：{settings.base_url.rstrip('/')}",
             f"模型：{settings.model}",
             f"HTTP：{status}",
             f"耗时：{result.elapsed_ms} ms",
