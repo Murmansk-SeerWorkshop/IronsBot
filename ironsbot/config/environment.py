@@ -43,4 +43,4 @@ def load_runtime_environment(
 def _read_dotenv(path: Path) -> dict[str, str | None]:
     if not path.is_file():
         return {}
-    return dict(dotenv_values(path))
+    return dict(dotenv_values(path, interpolate=False))
