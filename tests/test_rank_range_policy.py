@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
@@ -47,6 +48,7 @@ from ironsbot.services.seer.rank_ranges import (
     range_completion,
     validate_rank_interval,
 )
+from ironsbot.services.seer.somua import SOMUA_RANK_KEY
 from tests.helpers.outbound_text import render_outbound_text
 
 if TYPE_CHECKING:
@@ -143,6 +145,57 @@ def test_parser_preserves_arbitrary_start_and_original_end(text: str) -> None:
 def test_illegal_intervals_are_not_normalized(start: int, end: int) -> None:
     with pytest.raises(RankRangeError):
         validate_rank_interval(start, end)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", [240, SOMUA_RANK_KEY])
+async def test_rank_page_diagnostics_are_correlated_and_bounded(
+    caplog: pytest.LogCaptureFixture, key: int
+) -> None:
+    max_log_length = 128
+    logger = fetch_rank_page.__module__
+    caplog.set_level(logging.DEBUG, logger=logger)
+    private = "private-packet" * 1000
+    row = SimpleNamespace(id=987654321, nick=private, score=123456)
+    body = (
+        b"\x00\x00\x00\x00"
+        if key == SOMUA_RANK_KEY
+        else SimpleNamespace(rank_list=[row])
+    )
+    game = SimpleNamespace(send_and_wait=AsyncMock(return_value=(None, body)))
+    await fetch_rank_page(cast("Any", game), key=key, sub_key=1, start=0, end=0)
+    error = TimeoutError(private)
+    game.send_and_wait.side_effect = error
+    with pytest.raises(TimeoutError) as caught:
+        await fetch_rank_page(cast("Any", game), key=key, sub_key=1, start=0, end=0)
+    assert caught.value is error
+    records = [r for r in caplog.records if r.name == logger]
+    first, result, retry, failure = records
+    ids = [r.message.split("request=")[1].split()[0] for r in records]
+    assert ids[0] == ids[1] != ids[2] == ids[3]
+    assert "requested=1" in first.message and "requested=1" in retry.message
+    assert f"rows={int(key != SOMUA_RANK_KEY)}" in result.message
+    assert "error=timeout" in failure.message
+    for record in records:
+        assert len(record.message) <= max_log_length
+        assert record.exc_info is None
+        assert "private-packet" not in record.message
+        assert "987654321" not in record.message
+
+
+@pytest.mark.asyncio
+async def test_somua_parse_failure_does_not_log_packet(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    game = SimpleNamespace(
+        send_and_wait=AsyncMock(return_value=(None, b"private-packet"))
+    )
+    with pytest.raises(ValueError):
+        await fetch_rank_page(
+            cast("Any", game), key=SOMUA_RANK_KEY, sub_key=1, start=0, end=0
+        )
+    assert "kind=somua error=failure" in caplog.text
+    assert "private-packet" not in caplog.text
 
 
 @pytest.mark.asyncio
