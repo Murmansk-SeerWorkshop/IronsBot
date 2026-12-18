@@ -34,6 +34,14 @@ def configure_process_timezone() -> None:
         tzset()
 
 
+class ExtensionBootError(RuntimeError):
+    """Registration cannot safely be retried in this interpreter."""
+
+    def __init__(self, cause: Exception | SystemExit, *, recovered: bool) -> None:
+        self.next_mode = "disabled" if recovered else "verified"
+        super().__init__(type(cause).__name__)
+
+
 def bootstrap() -> Application:
     configure_third_party_logging()
     load_runtime_environment()
@@ -45,13 +53,34 @@ def bootstrap() -> Application:
     contributions = build_builtin_contributions(
         settings, application.resources, application.scheduler
     )
-    private_contributions = application.resources.private_extensions.contributions(
-        application.extension_services
-    )
-    application.configure(contributions + private_contributions)
+    catalog = application.resources.private_extensions
+    try:
+        private = catalog.contributions(application.extension_services)
+        application.configure(contributions + private)
+        _install_router(application)
+    except (Exception, SystemExit) as error:
+        if not catalog.entry_points:
+            raise
+        raise ExtensionBootError(
+            error, recovered=catalog.reason == "verified"
+        ) from error
+    catalog.remember_verified()
+    if catalog.reason and settings.operations.private_extensions.enabled:
+        application.resources.startup_notice.add(
+            "startup_docker_update",
+            "private extension recovery",
+            "私有扩展启动失败，已回滚到验证通过的版本。"
+            if catalog.entry_points
+            else "私有扩展不可用，已仅启动公共功能。",
+        )
+    return application
+
+
+def _install_router(application: Application) -> None:
     from ironsbot.integrations.storage.inbound_claims import SqliteInboundMessageClaims
     from ironsbot.services.portable_commands import build_portable_command_router
 
+    settings = application.settings
     router = build_portable_command_router(
         catalog=application.resources.commands,
         contribution_catalog=application.resources.contribution_catalog,
@@ -105,4 +134,3 @@ def bootstrap() -> Application:
             application.resources.outbound_messenger,
         )
     application.install(router)
-    return application
