@@ -54,7 +54,7 @@ def test_active_seer_pet_gender_icon_paths_exist() -> None:
         assert (PET_INFO_IMAGES_PATH / f"{gender_id}.png").is_file()
 
 
-def test_active_seer_render_modules_import_after_bot_bootstrap() -> None:
+def test_active_seer_render_modules_import_after_bot_bootstrap(tmp_path: Path) -> None:
     module_args = ", ".join(repr(module_name) for module_name in ACTIVE_RENDER_MODULES)
     script = f"""
 import importlib
@@ -67,11 +67,13 @@ print("render import ok")
 
     result = subprocess.run(
         [sys.executable, "-c", script],
+        cwd=tmp_path,
         check=False,
         capture_output=True,
         text=True,
         env={
             **os.environ,
+            "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
             "APP_CONFIG_PATH": str(
                 Path(__file__).resolve().parents[1] / "config.example.toml"
             ),
