@@ -46,14 +46,20 @@ def window_contains(now: datetime, *, start: str, end: str) -> bool:
     )
 
 
-def current_interval_minutes(
+def _polling_slot(
     polling: BiliPollingConfig,
     now: datetime,
-) -> int:
+) -> tuple[int, int]:
     for window in polling.windows:
         if window_contains(now, start=window.start, end=window.end):
-            return window.minutes
-    return polling.default_minutes
+            return window.minutes, second_of_day(
+                window.start, error_message=POLLING_WINDOW_TIME_ERROR
+            )
+    return polling.default_minutes, 0
+
+
+def current_interval_minutes(polling: BiliPollingConfig, now: datetime) -> int:
+    return _polling_slot(polling, now)[0]
 
 
 def edit_review_hours(
@@ -80,9 +86,16 @@ def auto_check_due(
     if state.last_checked_at is None:
         return True
 
-    interval = current_interval_minutes(polling, now)
-    elapsed = now - state.last_checked_at
-    return elapsed.total_seconds() >= interval * 60
+    interval, anchor = _polling_slot(polling, now)
+    # A daily wall-clock anchor cannot represent multi-day intervals.
+    if interval * 60 >= _SECONDS_PER_DAY:
+        return (now - state.last_checked_at).total_seconds() >= interval * 60
+    # A window crossing midnight retains the previous day's anchor.
+    elapsed = (
+        now.hour * 3600 + now.minute * 60 + now.second - anchor
+    ) % _SECONDS_PER_DAY
+    slot = now.replace(microsecond=0) - timedelta(seconds=elapsed % (interval * 60))
+    return state.last_checked_at < slot
 
 
 def mark_auto_check(state: AutoCheckState, now: datetime) -> None:
