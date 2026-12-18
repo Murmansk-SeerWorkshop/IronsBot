@@ -9,6 +9,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from ironsbot.integrations.storage.platform_state_copy import PlatformStateDataError
@@ -203,34 +204,23 @@ def migrate_platform_state_identities(  # noqa: PLR0913
         runtime_state_path=runtime_state_path,
         ai_memory_path=ai_memory_path,
     )
-    try:
-        _reject_principal_collisions(paths.qq_state)
-        migrated = tuple(_is_migrated(path) for path in paths.targets)
-        if all(migrated):
-            return PlatformStateMigrationResult(
-                applied=False,
-                already_migrated=True,
-                backup_path=None,
-                migrated_rows=_target_row_counts(paths),
+    if apply:
+        migrated, expected = _preflight(paths, qq_official_account_id, paths.data_root)
+    else:
+        # Even mode=ro opens WAL sidecars. Inspect offline copies, including
+        # committed WAL frames that immutable SQLite reads would ignore.
+        with TemporaryDirectory(prefix="ironsbot-preflight-") as directory:
+            copies = platform_state_paths(Path(directory))
+            for source, target in zip(paths.targets, copies.targets, strict=True):
+                if source.exists():
+                    copy_sqlite_bundle(source, target)
+            migrated, expected = _preflight(
+                copies, qq_official_account_id, paths.data_root
             )
-        if any(migrated):
-            raise PlatformStateMigrationError.partial_target()
-
-        expected = _source_row_counts(paths)
-        _validate_in_memory(
-            paths,
-            expected,
-            qq_official_account_id=qq_official_account_id,
-        )
-    except sqlite3.Error as error:
-        raise PlatformStateMigrationError.unreadable_source(
-            paths.data_root,
-            error,
-        ) from error
-    if not apply:
+    if migrated or not apply:
         return PlatformStateMigrationResult(
             applied=False,
-            already_migrated=False,
+            already_migrated=migrated,
             backup_path=None,
             migrated_rows=expected,
         )
@@ -272,6 +262,31 @@ def migrate_platform_state_identities(  # noqa: PLR0913
         backup_path=backup.root,
         migrated_rows=expected,
     )
+
+
+def _preflight(
+    paths: PlatformStatePaths, qq_official_account_id: str | None, source_root: Path
+) -> tuple[bool, dict[str, int]]:
+    try:
+        _reject_principal_collisions(paths.qq_state)
+        migrated = tuple(_is_migrated(path) for path in paths.targets)
+        if all(migrated):
+            return True, _target_row_counts(paths)
+        if any(migrated):
+            raise PlatformStateMigrationError.partial_target()
+
+        expected = _source_row_counts(paths)
+        _validate_in_memory(
+            paths,
+            expected,
+            qq_official_account_id=qq_official_account_id,
+        )
+    except sqlite3.Error as error:
+        raise PlatformStateMigrationError.unreadable_source(
+            source_root,
+            error,
+        ) from error
+    return False, expected
 
 
 def platform_state_paths(
