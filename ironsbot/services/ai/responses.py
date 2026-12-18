@@ -18,6 +18,7 @@ class AiResponseResult:
     provider: str = ""
     model: str = ""
     error_kind: AiResponseErrorKind | None = None
+    attempts: tuple[str, ...] = ()
 
     @property
     def error_title(self) -> str:

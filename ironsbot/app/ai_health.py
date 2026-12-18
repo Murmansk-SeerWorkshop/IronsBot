@@ -1,9 +1,14 @@
 # SPDX-License-Identifier: MIT
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Protocol
 
-from ironsbot.integrations.http.ai import AiApiSettings, check_ai_api
+from ironsbot.integrations.http.ai import (
+    PROVIDER_FAILURE_STATUS_CODES,
+    AiApiSettings,
+    check_ai_api,
+)
 from ironsbot.services.ai.responses import ai_api_error_title
 from ironsbot.services.error_diagnostics import DiagnosticFormatter, ErrorDiagnostic
 
@@ -32,6 +37,21 @@ async def check_configured_ai_api(
     if not config.enabled:
         return
 
+    try:
+        async with asyncio.timeout(min(config.timeout, STARTUP_CHECK_TIMEOUT_SECONDS)):
+            await _check_models(config, startup_notice)
+    except TimeoutError:
+        startup_notice.add(
+            "startup_ai_api_check",
+            "AI API startup check",
+            DiagnosticFormatter().format(
+                "AI API 检查失败：已达到总超时上限。",
+                ErrorDiagnostic.background("AI启动检查", "api"),
+            ),
+        )
+
+
+async def _check_models(config: AiConfig, startup_notice: StartupNoticeSink) -> None:
     failures: list[str] = []
     attempted: list[str] = []
     for provider_name, provider in config.configured_providers:
@@ -64,6 +84,8 @@ async def check_configured_ai_api(
                 else "未收到有效响应"
             )
             failures.append(f"{label}：{reason}")
+            if status in PROVIDER_FAILURE_STATUS_CODES:
+                break
 
     startup_notice.add(
         "startup_ai_api_check",
