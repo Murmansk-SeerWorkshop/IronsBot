@@ -29,19 +29,33 @@ if TYPE_CHECKING:
     )
     from ironsbot.config.models.settings import Settings
     from ironsbot.services.operations.docker_update import DockerUpdateService
+    from ironsbot.services.operations.startup import StartupNoticeService
 
 MISSING_CONFIG_EXIT_CODE = 2
 PRIVATE_EXTENSION_PREFLIGHT_TIMEOUT_SECONDS = 20.0
 logger = logging.getLogger(__name__)
 
 
-async def run_background_image_update(service: DockerUpdateService) -> None:
+async def run_background_image_update(
+    service: DockerUpdateService, notices: StartupNoticeService
+) -> None:
     if boot_is_supervised(
         Path("data") / STATE_FILE, instance_id=os.environ.get("HOSTNAME", "")
     ):
         return
     logger.info("Starting background Docker image check after application startup")
-    result = await service.run_startup_update()
+
+    async def notify(message: str) -> None:
+        await notices.publish(
+            "startup_docker_update", "startup docker update notice", message
+        )
+
+    failure = "启动镜像检查失败，请查看运行日志。"
+    try:
+        result = await service.run_startup_update()
+    except Exception:
+        await notify(failure)
+        raise
     if result is not None:
         logger.info(
             "Background Docker image check finished: ok=%s up_to_date=%s handed_off=%s",
@@ -49,6 +63,10 @@ async def run_background_image_update(service: DockerUpdateService) -> None:
             result.up_to_date,
             bool(result.updater_container_id),
         )
+        if not result.ok:
+            await notify(failure)
+        elif not result.up_to_date and result.updater_container_id:
+            await notify("启动镜像检查发现新版本，已交给更新器处理。")
 
 
 async def run_private_extensions_preflight(
