@@ -264,6 +264,7 @@ async def test_query_cache_skips_all_reads_and_is_publication_bound(
             _repository(data),
             render,
             cache.bind(captured, lambda _category: allowed),
+            captured,
         )
 
     service = TypeQueryService(session)
@@ -281,6 +282,10 @@ async def test_query_cache_skips_all_reads_and_is_publication_bound(
     assert second == first
     assert data.queries == queries * (1 if allowed else 2)
     assert calls == ["first"] * (1 if allowed else 2)
+    if allowed and mode == "search":
+        assert await service.search("草系") == first
+        assert await service.select(1) == first
+        assert calls == ["first"]
     version = "second"
     third = await request()
     assert third != first
@@ -350,7 +355,7 @@ async def test_missing_relation_is_not_cached_but_explicit_neutral_is(
 
     @contextmanager
     def session() -> Iterator[TypeRenderSession]:
-        yield TypeRenderSession(_repository(data), render, cache)
+        yield TypeRenderSession(_repository(data), render, cache, "release")
 
     service = TypeQueryService(session)
     for failed in (await service.search("草"), await service.select(1)):
@@ -564,6 +569,7 @@ async def test_native_published_queries_cache_and_delivery(  # noqa: C901, PLR09
                         PublishedTypeMatchupRepository(inputs.data),
                         partial(render_type_matchup, inputs.images, coordinator.render),
                         inputs.cache,
+                        inputs.version,
                     )
 
             @contextmanager
