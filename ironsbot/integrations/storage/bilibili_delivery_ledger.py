@@ -194,6 +194,15 @@ class SqliteDynamicDeliveryLedger(ConversationQueueStore):
             db.execute("BEGIN IMMEDIATE")
             return cleanup_media(db, self.media_root, time.time(), RETENTION_SECONDS)
 
+    def notification_recorded(self, dynamic_id: str) -> bool:
+        with self._connect() as db:
+            return (
+                db.execute(
+                    "SELECT 1 FROM notifications WHERE dynamic_id=?", (dynamic_id,)
+                ).fetchone()
+                is not None
+            )
+
     def claim_notification(self, dynamic_id: str) -> bool:
         with self._connect() as db:
             return (
