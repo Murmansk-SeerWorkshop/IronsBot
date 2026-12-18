@@ -1,4 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+import asyncio
+import logging
+from uuid import uuid4
+
 from ironsbot.core.rank_lookup_context import rank_page_request_timeout
 from ironsbot.integrations.headless_seer.command_id import COMMAND_ID
 from ironsbot.integrations.headless_seer.game import SeerGame
@@ -14,6 +18,8 @@ from ironsbot.services.seer.somua import (
     parse_somua_rank_page,
 )
 
+_LOGGER = logging.getLogger(__name__)
+
 
 async def fetch_rank_page(
     game: SeerGame,
@@ -24,6 +30,37 @@ async def fetch_rank_page(
     end: int,
 ) -> list[RankEntry]:
     validate_rank_offsets(start, end)
+    request = uuid4().hex
+    kind = "somua" if key == SOMUA_RANK_KEY else "daily"
+    _LOGGER.debug(
+        "rank page request=%s kind=%s requested=%d", request, kind, end - start + 1
+    )
+    try:
+        rows = await _fetch_validated_page(
+            game, key=key, sub_key=sub_key, start=start, end=end
+        )
+    except asyncio.CancelledError:
+        _LOGGER.debug("rank page request=%s kind=%s cancelled", request, kind)
+        raise
+    except Exception as error:
+        # Never include protocol payloads, nicknames or exception messages.
+        category = "timeout" if isinstance(error, TimeoutError) else "failure"
+        _LOGGER.warning(
+            "rank page request=%s kind=%s error=%s", request, kind, category
+        )
+        raise
+    _LOGGER.debug("rank page request=%s kind=%s rows=%d", request, kind, len(rows))
+    return rows
+
+
+async def _fetch_validated_page(
+    game: SeerGame,
+    *,
+    key: int,
+    sub_key: int,
+    start: int,
+    end: int,
+) -> list[RankEntry]:
     timeout = rank_page_request_timeout.get() or 15.0
     if key == SOMUA_RANK_KEY:
         if sub_key != SOMUA_RANK_SUB_KEY or start < 0 or end < start:
