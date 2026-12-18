@@ -36,6 +36,7 @@ from ironsbot.services.seer.player_request_protection import (
     PlayerRequestReconnectError,
     player_request_protection_message,
 )
+from ironsbot.services.seer.query_work import QueryWorkMeter, query_work_scope
 from ironsbot.services.seer.rank_list_formatting import timestamp_text
 from ironsbot.services.seer.rank_list_global_messages import (
     format_global_rank_message,
@@ -44,6 +45,7 @@ from ironsbot.services.seer.rank_list_messages import format_local_rank_message
 from ironsbot.services.seer.rank_list_models import (
     GLOBAL_RANKS,
     LOCAL_RANKS,
+    RankListCommand,
     RankListPreparedReply,
     RankListSelection,
 )
@@ -84,7 +86,6 @@ if TYPE_CHECKING:
     from ironsbot.services.seer.rank import RankService
     from ironsbot.services.seer.rank_display import RankDisplayService
     from ironsbot.services.seer.rank_list_models import (
-        RankListCommand,
         RankPlayerCommand,
         RankScoreCommand,
     )
@@ -196,7 +197,8 @@ class RankQueryService:
             if command.kind == "local":
                 return self._local_message(command)
             command, mode = _resolve_global_command(command)
-            return await self._run_headless_request(
+            return await self._run_rank_lookup(
+                command,
                 lambda: self._global_message(
                     self._headless.get_game(),
                     command,
@@ -205,6 +207,7 @@ class RankQueryService:
                 ),
                 actor=actor,
                 label="榜单查询",
+                conversation=conversation,
             )
         except (
             NotLoggedInError,
@@ -245,7 +248,7 @@ class RankQueryService:
             sub_key=spec.sub_key,
             start_rank=command.start_rank,
             count=command.limit,
-            allow_stale=True,
+            allow_stale=self._rank.config.allow_stale_cache,
         )
         if result is None or not result.items or result.fetched_at is None:
             return unavailable
@@ -286,7 +289,8 @@ class RankQueryService:
     ) -> RankListPreparedReply:
         try:
             command, mode = _resolve_global_command(command)
-            return await self._run_headless_request(
+            return await self._run_rank_lookup(
+                command,
                 lambda: self._score_message(
                     self._headless.get_game(),
                     command,
@@ -296,6 +300,7 @@ class RankQueryService:
                 ),
                 actor=actor,
                 label="榜单分数查询",
+                conversation=conversation,
             )
         except _PLAYER_REQUEST_ERRORS as error:
             return RankListPreparedReply(
@@ -303,6 +308,109 @@ class RankQueryService:
             )
         except (RankPageConflictError, DataUnavailableError) as error:
             return RankListPreparedReply(str(error), request_succeeded=False)
+
+    async def _run_rank_lookup(
+        self,
+        command: RankListCommand | RankScoreCommand,
+        operation: Callable[[], Awaitable[RankListPreparedReply]],
+        *,
+        actor: ActorRef | None,
+        label: str,
+        conversation: ConversationRef | None,
+    ) -> RankListPreparedReply:
+        quotas = self._quotas
+        ticket = quotas.reserve_rank(actor) if quotas and actor else None
+        if ticket is None or quotas is None:
+            return await self._run_headless_request(operation, actor=actor, label=label)
+        if not ticket.allowed:
+            return self._quota_cache_reply(command, conversation)
+        charge = False
+        try:
+            with query_work_scope(QueryWorkMeter("foreground")) as meter:
+                reply = (
+                    await operation()
+                    if self._requests is None
+                    else await self._requests.run(
+                        operation, actor=actor, label=label, cancel_unshared=True
+                    )
+                )
+            charge = reply.request_succeeded and any(
+                unit.startswith("rank:") for unit in meter.result().successful_units
+            )
+            return reply
+        finally:
+            quotas.finish_rank(ticket, charge=charge)
+
+    def _quota_cache_reply(
+        self,
+        command: RankListCommand | RankScoreCommand,
+        conversation: ConversationRef | None,
+    ) -> RankListPreparedReply:
+        unavailable = RankListPreparedReply(
+            "今日榜单实时额度已用完或正在使用，暂无完整缓存。", request_succeeded=False
+        )
+        spec = self._rank.get_spec(command.rank_key)
+        if self._rank.spec_needs_sub_key(spec):
+            return unavailable
+        if isinstance(command, RankListCommand):
+            window = self._rank.cached_visible_range_result(
+                rank_key=command.rank_key,
+                key=spec.key,
+                sub_key=spec.sub_key,
+                start_rank=command.start_rank,
+                count=command.limit,
+                allow_stale=self._rank.config.allow_stale_cache,
+            )
+            if (
+                window is None
+                or window.fetched_at is None
+                or window.incomplete_reason
+                or len(window.items) != command.limit
+            ):
+                return unavailable
+            message = format_global_rank_message(
+                spec,
+                window.items,
+                timestamp=timestamp_text(window.fetched_at),
+                start_rank=command.start_rank,
+                requested_count=command.limit,
+                ranks=window.ranks,
+            )
+        else:
+            if spec.score_format == "completion_time":
+                return unavailable
+            limit = self.default_limit(conversation)
+            segment = self._rank.cached_score_segment(
+                rank_key=command.rank_key,
+                key=spec.key,
+                sub_key=spec.sub_key,
+                title=spec.title,
+                score_name=spec.unit,
+                target_score=command.score,
+                sample_limit=limit,
+                allow_stale=self._rank.config.allow_stale_cache,
+            )
+            if (
+                segment is None
+                or segment.fetched_at is None
+                or not segment.queried
+                or segment.truncated
+                or segment.budget_exhausted
+                or not (segment.items or segment.boundary_score is not None)
+            ):
+                return unavailable
+            message = format_global_rank_score_message(
+                spec,
+                segment,
+                timestamp=timestamp_text(segment.fetched_at),
+                display_limit=limit,
+            )
+            if not segment.items:
+                message += f"\n缓存截至{timestamp_text(segment.fetched_at)}。"
+        return RankListPreparedReply(
+            "今日榜单实时额度已用完或正在使用，以下为历史缓存。\n" + message,
+            request_succeeded=False,
+        )
 
     async def player(
         self,

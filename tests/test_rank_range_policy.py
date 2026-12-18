@@ -193,6 +193,7 @@ async def test_offline_range_uses_cache_without_game_session(
         items=[RankEntry(700001, "玩家甲", 10)], fetched_at=1_700_000_000, ranks=[1]
     )
     rank = SimpleNamespace(
+        config=RankQueryConfig(allow_stale_cache=True),
         get_spec=lambda _key: GLOBAL_RANKS["苏摩"],
         spec_needs_sub_key=lambda _spec: False,
         cached_visible_range_result=lambda **_kwargs: cached if has_cache else None,
@@ -290,6 +291,7 @@ async def test_public_query_reports_failure_without_claiming_empty_page(
     error: Exception,
 ) -> None:
     rank = SimpleNamespace(
+        config=RankQueryConfig(allow_stale_cache=False),
         get_spec=lambda _key: GLOBAL_RANKS["苏摩"],
         spec_needs_sub_key=lambda _spec: False,
         fetch_visible_range_result=AsyncMock(side_effect=error),

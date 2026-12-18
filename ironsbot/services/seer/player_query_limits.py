@@ -11,11 +11,11 @@ from ironsbot.services.seer.external_references import SeerInfoReference
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from ironsbot.core.platform import ActorRef
+    from ironsbot.core.platform import ActorPrincipal, ActorRef
     from ironsbot.services.seer.external_references import SeerInfoReferences
     from ironsbot.services.seer.player_binding import PlayerBindingStore
 
-PlayerQueryQuotaScope = Literal["bound_default", "bound_other", "unbound"]
+PlayerQueryQuotaScope = Literal["bound_default", "bound_other", "unbound", "rank"]
 
 
 class PlayerQueryQuotaExceededError(RuntimeError):
@@ -32,6 +32,10 @@ class PlayerQueryUsage:
 
 
 class PlayerQueryLimitStore(Protocol):
+    def prune_before(self, local_date: date) -> None: ...
+
+    def principal_for(self, actor: ActorRef) -> ActorPrincipal: ...
+
     def status(  # noqa: PLR0913
         self,
         *,
@@ -73,6 +77,14 @@ class PlayerQueryQuotaDecision:
     message: str = ""
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class RankReservation:
+    local_date: date
+    actor: ActorRef
+    limit: int
+    allowed: bool
+
+
 class PlayerQueryQuotaService:
     """Apply persistent daily budgets only after a live lookup succeeds."""
 
@@ -92,6 +104,60 @@ class PlayerQueryQuotaService:
         self._store = store
         self._now = now or _now_cn
         self._external_references = external_references
+        self._pending_ranks: set[RankReservation] = set()
+
+    def _today(self) -> date:
+        today = self._now().astimezone(TZ_CN).date()
+        self._store.prune_before(today)
+        return today
+
+    def reserve_rank(self, actor: ActorRef) -> RankReservation | None:
+        """Check and reserve without yielding on the shared bot event loop."""
+        if not self._config.enabled or (
+            self._config.superuser_bypass and self._features.is_actor_superuser(actor)
+        ):
+            return None
+        today = self._today()
+        limit = (
+            self._config.unbound_daily_limit
+            if self._bindings.get(actor).player_id is None
+            else self._config.bound_default_daily_limit
+        )
+        principal = self._store.principal_for(actor)
+        pending = sum(
+            item.local_date == today
+            and self._store.principal_for(item.actor) == principal
+            for item in self._pending_ranks
+        )
+        usage = self._store.status(
+            local_date=today,
+            actor=actor,
+            scope="rank",
+            player_id=0,
+            action_key="range_score",
+            limit=limit,
+        )
+        ticket = RankReservation(
+            today, actor, limit, usage.used_count + pending < limit
+        )
+        if ticket.allowed:
+            self._pending_ranks.add(ticket)
+        return ticket
+
+    def finish_rank(self, ticket: RankReservation, *, charge: bool) -> None:
+        if ticket not in self._pending_ranks:
+            return
+        self._pending_ranks.remove(ticket)
+        # Yesterday's liability expires with its bucket; never recreate old rows.
+        if charge and ticket.local_date == self._today():
+            self._store.consume(
+                local_date=ticket.local_date,
+                actor=ticket.actor,
+                scope="rank",
+                player_id=0,
+                action_key="range_score",
+                limit=ticket.limit,
+            )
 
     def check(
         self,
@@ -111,7 +177,7 @@ class PlayerQueryQuotaService:
             action_key=action_key,
         )
         usage = self._store.status(
-            local_date=self._now().date(),
+            local_date=self._today(),
             actor=actor,
             scope=scope,
             player_id=storage_player_id,
@@ -147,7 +213,7 @@ class PlayerQueryQuotaService:
             action_key=action_key,
         )
         usage = self._store.consume(
-            local_date=self._now().date(),
+            local_date=self._today(),
             actor=actor,
             scope=scope,
             player_id=storage_player_id,
