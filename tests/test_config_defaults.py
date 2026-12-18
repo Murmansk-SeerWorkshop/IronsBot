@@ -226,6 +226,13 @@ messages = ["test"]
     assert action.intent.startswith("Judge whether the message means")
 
 
+def test_container_port_overrides_local_listener(tmp_path: Path) -> None:
+    config = "[bot]\nport = 9000\n"
+    local, container = 9000, 9090
+    assert _load(tmp_path, config).bot.port == local
+    assert _load(tmp_path, config, IRONSBOT_PORT=str(container)).bot.port == container
+
+
 def test_empty_unraid_switches_defer_to_toml(tmp_path: Path) -> None:
     settings = _load(
         tmp_path,
