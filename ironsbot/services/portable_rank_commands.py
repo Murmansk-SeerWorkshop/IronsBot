@@ -143,11 +143,14 @@ class _PortableRankAdminOperations:
             msg = f"catalog accepted invalid rank refresh input: {text!r}"
             raise ValueError(msg)
 
-        async def refresh(progress: ProgressReporter) -> str:
-            return await self.service.page_refresh(
+        async def refresh(progress: ProgressReporter) -> OutboundMessage:
+            result = await self.service.page_refresh(
                 command,
                 actor=context.message.actor,
                 progress=progress,
+            )
+            return OutboundMessage.from_text(
+                result.message, request_succeeded=result.request_succeeded
             )
 
         return await slow_operation_reply(refresh(_ignore_admin_progress))

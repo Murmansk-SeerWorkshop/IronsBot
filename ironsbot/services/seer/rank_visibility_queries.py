@@ -11,7 +11,11 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from ironsbot.core.rank_lookup_context import RankPagePolicy, rank_page_policy
 from ironsbot.core.time import ObservationTime
 from ironsbot.services.seer.rank_list_models import GLOBAL_RANKS
-from ironsbot.services.seer.rank_models import RankPageResult, RankRangeResult
+from ironsbot.services.seer.rank_models import (
+    RankPageResult,
+    RankPageWrite,
+    RankRangeResult,
+)
 from ironsbot.services.seer.rank_pagination import (
     RankPageConflictError,
     RankPageSequence,
@@ -154,8 +158,12 @@ class RankVisibilityQuery:
         observation = ObservationTime()
         sequence = RankPageSequence(ascending=self.ascending)
         from_cache = True
+        page_writes: dict[tuple[int, int], RankPageWrite] = {}
         for page_start in range(start // size * size, end, size):
             page = await self.page(page_start, "target")
+            page_end = min(page_start + size - 1, MAX_RANK_INDEX)
+            if not page.from_cache:
+                page_writes[page_start, page_end] = page.write
             self.include(sequence, page.items, page_start)
             observation.include(page.fetched_at)
             from_cache = from_cache and page.from_cache
@@ -171,6 +179,7 @@ class RankVisibilityQuery:
             observation.fetched_at,
             from_cache,
             incomplete_reason="服务端返回空页或短页。" if len(items) < count else None,
+            page_writes=page_writes,
         )
 
     @staticmethod

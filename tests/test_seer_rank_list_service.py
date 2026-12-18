@@ -972,7 +972,6 @@ def test_build_rank_batch_admin_messages() -> None:
         spec,
         command,
         item_count=20,
-        requested_count=50,
         request_count=20,
     ) == (
         "⚠️【榜单区间缓存未全部完成】\n"

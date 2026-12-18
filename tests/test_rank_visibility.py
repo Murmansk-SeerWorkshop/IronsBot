@@ -13,7 +13,7 @@ from ironsbot.services.seer.rank import RankService
 from ironsbot.services.seer.rank_exclusions import RankExclusionPolicy
 from ironsbot.services.seer.rank_list_global_messages import format_global_rank_message
 from ironsbot.services.seer.rank_list_models import GLOBAL_RANKS
-from ironsbot.services.seer.rank_models import RankEntry
+from ironsbot.services.seer.rank_models import RankEntry, RankPageWrite
 from ironsbot.services.seer.rank_pagination import RankPageConflictError
 from ironsbot.services.seer.rank_visibility import EXCLUSION_PREFIX_SIZE
 
@@ -92,7 +92,8 @@ async def test_official_gaps_are_kept_in_text_and_cache(tmp_path: Path) -> None:
     assert "2. " not in text
     assert rank.cached_visible_range_result(
         rank_key="群星牌", key=240, sub_key=1, start_rank=1, count=3
-    ) == replace(result, from_cache=True)
+    ) == replace(result, from_cache=True, page_writes={})
+    assert result.page_writes == {(0, SIZE - 1): RankPageWrite.SAVED}
     transport.assert_awaited_once()
 
 
@@ -110,7 +111,8 @@ async def test_collection_deep_jump_has_only_ten_prefix_pages(tmp_path: Path) ->
     assert starts == [*range(0, 1000, SIZE), 4900]
     assert rank.cached_visible_range_result(
         rank_key="精灵图鉴", key=158, sub_key=1, start_rank=4998, count=1
-    ) == replace(result, from_cache=True)
+    ) == replace(result, from_cache=True, page_writes={})
+    assert result.page_writes == {(4900, 4999): RankPageWrite.SAVED}
 
 
 @pytest.mark.asyncio
