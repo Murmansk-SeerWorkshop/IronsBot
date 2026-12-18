@@ -25,7 +25,7 @@ class CompactedDynamicContent:
     def display_text(self) -> str:
         if self.generated_by_ai:
             return f"{AI_SUMMARY_PREFIX}{self.text}"
-        return self.text
+        return f"本条动态文本过长，以下为原文节选：\n{self.text}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,7 +55,7 @@ class DynamicContentCompactor:
                         type(error).__name__,
                     )
                     continue
-                if summary and len(summary.strip()) <= self.summary_max_chars:
+                if summary and 0 < len(summary.strip()) <= self.summary_max_chars:
                     return CompactedDynamicContent(
                         text=summary.strip(),
                         generated_by_ai=True,
