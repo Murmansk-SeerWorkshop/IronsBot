@@ -14,6 +14,7 @@ from ironsbot.services.messaging.command_recommendations import (
     CommandRecommendationService,
     load_introductions,
 )
+from ironsbot.services.messaging.poke_reply import PokeReplyService
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -62,6 +63,35 @@ def test_recommendation_uses_filtered_catalog_and_help_fallback() -> None:
     )
     catalog.poke_candidates_for_context.return_value = [command]
     assert service.reply(context).startswith(command.poke_text())
+
+
+def test_poke_and_unknown_input_share_filtered_weights(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    catalog = Mock()
+    commands = [
+        CommandContract(key, "query", "query", (key,), "查询", show_in_poke=True)
+        for key in ("new", "existing")
+    ]
+    catalog.poke_candidates_for_context.return_value = commands
+    config = HelpConfig(new_command_initial_weight=5)
+    recommendations = CommandRecommendationService(
+        catalog, Mock(), config, {"new": datetime.max.replace(tzinfo=timezone.utc)}
+    )
+    poke = PokeReplyService(config, recommend=recommendations.recommend)
+    context = CommandContext(
+        ActorRef(Platform.ONEBOT, "123"),
+        ConversationRef(Platform.ONEBOT, "group", "456"),
+    )
+    choose = Mock(return_value=commands[:1])
+    monkeypatch.setattr(
+        "ironsbot.services.messaging.command_recommendations.random.choices", choose
+    )
+    assert poke.get_default_reply(context) == recommendations.reply(context)
+    assert [call.kwargs["weights"] for call in choose.call_args_list] == [
+        [5, 1],
+        [5, 1],
+    ]
 
 
 def test_missing_manifest_warns_and_returns_uniform_fallback(

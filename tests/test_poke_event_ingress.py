@@ -46,15 +46,14 @@ async def test_poke_service_owns_presentation_and_lazy_role_lookup(
     platform: Platform, *, private: bool
 ) -> None:
     context = _context(platform, private=private)
-    candidate = Mock(poke_text=Mock(return_value="candidate"))
-    candidates = Mock(return_value=[candidate])
+    recommend = Mock(return_value="candidate\n发送“帮助”可查看全部指令。")
     role = AsyncMock(return_value="admin")
     result = SendResult(delivered=True, message_id="1")
     send = AsyncMock(return_value=result)
-    service = PokeReplyService(HelpConfig(), candidates=candidates)
+    service = PokeReplyService(HelpConfig(), recommend=recommend)
 
     assert await service.handle(context, send, group_role=role) is result
-    observed_context = candidates.call_args.args[0]
+    observed_context = recommend.call_args.args[0]
     assert observed_context.group_role == (None if private else "admin")
     message = send.call_args.args[0]
     assert message.parts == (
