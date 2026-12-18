@@ -18,7 +18,6 @@ if TYPE_CHECKING:
     Connect = Callable[[int, int, int], AsyncGenerator[LiveEvent, None]]
 
 logger = logging.getLogger(__name__)
-TRIAL_SECONDS = 86400
 _LONG_BACKOFF_SECONDS = 900
 
 
@@ -31,27 +30,13 @@ class LiveSocketUnavailableError(ConnectionError):
         self.retry_after = retry_after
 
 
-def socket_uids(monitor: BiliLiveMonitor) -> set[int]:
-    cfg = monitor.service.config.live_socket
-    if not cfg.enabled:
-        return set()
-    if cfg.trial_start is not None:
-        if cfg.trial_uid is None or cfg.uids:
-            return set()
-        elapsed = monitor.clock() - cfg.trial_start.timestamp()
-        return {cfg.trial_uid} if 0 <= elapsed < TRIAL_SECONDS else set()
-    return set(cfg.uids) if cfg.trial_uid is None else set()
-
-
-def eligible_rooms(
-    monitor: BiliLiveMonitor, *, observe_trial: bool = False
-) -> dict[int, int]:
+def eligible_rooms(monitor: BiliLiveMonitor) -> dict[int, int]:
+    if not monitor.service.config.live_socket.enabled:
+        return {}
     targets = monitor.service.targets
     rooms = {}
-    for uid in socket_uids(monitor).intersection(targets.monitored_uids()):
-        if targets.live_targets(uid) or (
-            observe_trial and uid == monitor.service.config.live_socket.trial_uid
-        ):
+    for uid in targets.monitored_uids():
+        if targets.live_targets(uid):
             account = monitor.store.account(uid)
             if account.room_id > 0 and account.status is not None:
                 rooms[uid] = account.room_id
@@ -64,7 +49,7 @@ async def _consume(
     cfg = monitor.service.config.live_socket
     async with aclosing(connect(uid, room, cfg.heartbeat_seconds)) as events:
         async for event in events:
-            if eligible_rooms(monitor, observe_trial=True).get(uid) != room:
+            if eligible_rooms(monitor).get(uid) != room:
                 return
             monitor.socket_counts[uid, event] += 1
             if event == "heartbeat":
@@ -89,7 +74,7 @@ async def _watch(
 ) -> None:
     cfg = monitor.service.config.live_socket
     attempt = 0
-    while eligible_rooms(monitor, observe_trial=True).get(uid) == room:
+    while eligible_rooms(monitor).get(uid) == room:
         connected_at = monitor.clock()
         minimum = 0.0
         reason = "closed"
@@ -128,18 +113,7 @@ async def run_live_sockets(monitor: BiliLiveMonitor, connect: Connect) -> None:
     tasks: dict[int, tuple[int, asyncio.Task[None]]] = {}
     try:
         while True:
-            now = monitor.clock()
-            expiry = (
-                cfg.trial_start.timestamp() + TRIAL_SECONDS if cfg.trial_start else None
-            )
-            if expiry is not None and now >= expiry:
-                logger.info(
-                    "Bili live trial expired uid=%d end=%d fallback=http",
-                    cfg.trial_uid,
-                    expiry,
-                )
-                return
-            rooms = eligible_rooms(monitor, observe_trial=True)
+            rooms = eligible_rooms(monitor)
             for uid, (room, task) in list(tasks.items()):
                 if task.done() or rooms.get(uid) != room:
                     task.cancel()
@@ -154,7 +128,7 @@ async def run_live_sockets(monitor: BiliLiveMonitor, connect: Connect) -> None:
                             name=f"bilibili-live-ws-{uid}",
                         ),
                     )
-            await asyncio.sleep(min(5, expiry - now) if expiry else 5)
+            await asyncio.sleep(5)
     finally:
         for _, task in tasks.values():
             task.cancel()
