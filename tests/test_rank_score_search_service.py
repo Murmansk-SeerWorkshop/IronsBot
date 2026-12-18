@@ -388,12 +388,16 @@ async def test_binary_probes_reject_inversion_or_hole_before_known_tail(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stage", ["boundary", "lower", "upper", "confirmed", "below"])
+@pytest.mark.parametrize(
+    "stage", ["boundary", "lower", "upper", "confirmed", "below", "above", "gap"]
+)
 async def test_score_service_preserves_search_completion(stage: str) -> None:
     page_size = 10
     size = 1 if stage == "boundary" else 100
-    probes = 6 if stage == "upper" else 32 if stage == "confirmed" else 1
-    target = 99 if stage == "below" else 150
+    probes = (
+        6 if stage == "upper" else 32 if stage in ("confirmed", "gap", "above") else 1
+    )
+    target = {"below": 99, "above": 201, "gap": 151}.get(stage, 150)
     calls: list[int] = []
 
     async def no_candidates(*_args: object, **_kwargs: object) -> None:
@@ -419,7 +423,7 @@ async def test_score_service_preserves_search_completion(stage: str) -> None:
             OBSERVED_AT,
         )
 
-    result = await fetch_rank_score_segment(
+    query = fetch_rank_score_segment(
         None,
         key=17,
         sub_key=0,
@@ -438,6 +442,11 @@ async def test_score_service_preserves_search_completion(stage: str) -> None:
             score_miss_proof_from_page=lambda **_kwargs: None,
         ),
     )
+    if stage == "gap":
+        with pytest.raises(RankPageConflictError):
+            await query
+        return
+    result = await query
     message = format_global_rank_score_message(
         GlobalRankSpec("rank", key=17, sub_key=0, unit="score"),
         result,
@@ -462,6 +471,8 @@ async def test_score_service_preserves_search_completion(stage: str) -> None:
         assert "第 7-9 名，共 3 人" in message
     elif stage == "below":
         assert "不在" in message and len(calls) == 1
+    elif stage == "above":
+        assert not result.items and result.boundary_score is not None
     else:
         assert not result.items
 
