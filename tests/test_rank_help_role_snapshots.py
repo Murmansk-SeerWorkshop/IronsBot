@@ -123,5 +123,7 @@ def test_rank_help_group_manager_detail_only_shows_group_setting() -> None:
     )
 
     assert "/榜单显示 20" in detail
+    for example in ("成就榜200名", "成就榜21-40", "成就榜5000点", "成就榜@成员"):
+        assert example in detail
     assert "/样本情况" not in detail
     assert detail.endswith("0. 【退出】")
