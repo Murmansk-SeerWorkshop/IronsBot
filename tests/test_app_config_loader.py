@@ -66,7 +66,6 @@ EXAMPLE_GROUP_B_ID = 876543210
 EXAMPLE_OWNER_ID = 1234567890
 EXAMPLE_USER_A_ID = 2345678901
 DEFAULT_DOCKER_UPDATE_TIMEOUT_SECONDS = 300.0
-DEFAULT_DOCKER_HANDOFF_TIMEOUT_SECONDS = 90.0
 CUSTOM_PLAYER_BINDING_COOLDOWN_DAYS = 5
 DEFAULT_PLAYER_BINDING_COOLDOWN_DAYS = 3
 _REFRESH_TTL_SECONDS = 120.0
@@ -133,10 +132,6 @@ def _assert_default_docker_update(docker_update: DockerUpdateConfig) -> None:
     assert docker_update.watchtower_image == "containrrr/watchtower:latest"
     assert docker_update.watchtower_docker_api_version == "1.40"
     assert docker_update.timeout_seconds == DEFAULT_DOCKER_UPDATE_TIMEOUT_SECONDS
-    assert (
-        docker_update.handoff_timeout_seconds == DEFAULT_DOCKER_HANDOFF_TIMEOUT_SECONDS
-    )
-    assert docker_update.fallback_to_current_image_on_handoff_failure
     assert docker_update.registry_username == ""
     assert docker_update.registry_token == ""
 
@@ -579,6 +574,10 @@ def test_unknown_app_config_fields_are_ignored_with_paths(
         """
 unknown_top_level = "value-that-must-not-be-logged"
 
+[operations.docker_update]
+handoff_timeout_seconds = 60
+fallback_to_current_image_on_handoff_failure = false
+
 [seer.player]
 old_player_setting = true
 
@@ -599,6 +598,11 @@ unknown_command_field = true
     assert "unknown_top_level" in caplog.text
     assert "value-that-must-not-be-logged" not in caplog.text
     assert "seer.player.old_player_setting" in caplog.text
+    assert "operations.docker_update.handoff_timeout_seconds" in caplog.text
+    assert (
+        "operations.docker_update.fallback_to_current_image_on_handoff_failure"
+        in caplog.text
+    )
     assert "messaging.messages[0].unknown_command_field" in caplog.text
 
 
