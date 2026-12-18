@@ -366,6 +366,7 @@ class _PortableRankOperations:
                         result.message, request_succeeded=result.request_succeeded
                     ),
                     on_delivered=result.delivered,
+                    on_finished=result.finished,
                 )
 
             return await self.sessions.interactions.execute_request(
