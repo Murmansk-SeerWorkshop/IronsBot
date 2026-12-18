@@ -104,7 +104,9 @@ class NewContentDetailService:
             result = await self.mintmark.select_mintmark(item.entity_id)
         else:
             result = await self.equipment.select(
-                "suit" if item.category == "suit" else "equip", item.entity_id
+                "suit" if item.category == "suit" else "equip",
+                item.entity_id,
+                allow_missing=True,
             )
         return result.message or result.reply
 
