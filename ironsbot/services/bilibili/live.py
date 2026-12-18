@@ -369,6 +369,10 @@ class BiliLiveMonitor:
         )
         if expires <= now:
             return []
+        name = (
+            self.service.targets.account_names.name_for_uid(account.uid)
+            or f"UID {account.uid}"
+        )
         return [
             self._notice(
                 account,
@@ -377,7 +381,7 @@ class BiliLiveMonitor:
                 session,
                 now,
                 expires,
-                f"【B站开播提醒】{observation.name}\n{observation.title}\n"
+                f"【B站开播提醒】{name}\n{observation.title}\n"
                 f"已确认开播\nhttps://live.bilibili.com/{observation.room_id}",
             )
         ]
