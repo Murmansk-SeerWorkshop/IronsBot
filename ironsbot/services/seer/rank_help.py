@@ -14,6 +14,19 @@ from ironsbot.services.seer.rank_list_models import (
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+RANK_QUERY_EXAMPLES = (
+    "【查询格式】",
+    "成就榜：按默认条数显示",
+    "成就榜200名：查询指定名次",
+    "成就榜第2页：按默认条数翻页",
+    "成就榜21-40：查询指定范围",
+    "成就榜123456789、成就榜玩家别名：查询该玩家在全服榜的名次",
+    "成就榜@成员：在群内选择并提及成员，查询其绑定玩家的名次",
+    "成就榜5000点、群星之巅榜3149分：按分数反查全服榜",
+    "竞技段位榜王者0星：按段位分数反查",
+    "样本皮肤榜21-40：查询样本榜范围",
+)
+
 
 def _rank_titles(
     kind: str,
@@ -41,15 +54,7 @@ def format_rank_help(
     global_titles = _rank_titles("global", global_ranks)
     local_titles = _rank_titles("local", local_ranks)
     sections = (
-        "【查询格式】\n"
-        "成就榜：按默认条数显示\n"
-        "成就榜200名：查询指定名次\n"
-        "成就榜第2页：按默认条数翻页\n"
-        "成就榜21-40：查询指定范围\n"
-        "成就榜123456789、成就榜玩家别名：查询该玩家在全服榜的名次\n"
-        "成就榜5000点、群星之巅榜3149分：按分数反查全服榜\n"
-        "竞技段位榜王者0星：按段位分数反查\n"
-        "样本皮肤榜21-40：查询样本榜范围",
+        "\n".join(RANK_QUERY_EXAMPLES),
         f"【全服榜】\n{global_titles}",
         "【群星查询】\n群星牌：查询绑定玩家的成绩；群星牌123456789、"
         "群星榜123456789、群星之巅榜123456789：查询同一玩家的群星成绩。\n"
