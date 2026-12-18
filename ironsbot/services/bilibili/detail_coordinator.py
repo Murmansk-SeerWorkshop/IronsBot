@@ -13,7 +13,7 @@ from enum import Enum, auto
 from typing import TYPE_CHECKING, Any
 
 from .http_stats import BiliRequestOutcome, classify_bili_response
-from .hydration import detail_item, opus_body_without_media
+from .hydration import detail_item, display_detail, opus_body_without_media
 from .parser import dynamic_id, item_author_mid
 from .revisions import complete_revision, visible_signature
 
@@ -43,6 +43,7 @@ class DetailResult:
     reason: str
     # Old draw feeds can supply their own media; this is never an edit snapshot.
     body_only: tuple[int, str] | None = None
+    display_item: dict[str, Any] | None = None
 
 
 @dataclass(slots=True)
@@ -253,7 +254,8 @@ class DetailCoordinator:
         else:
             service.stats.event("shared_wait")
         result = await asyncio.shield(task)
-        if (result.item and item_author_mid(result.item) != author_uid) or (
+        detail = result.item or result.display_item
+        if (detail and item_author_mid(detail) != author_uid) or (
             result.body_only and result.body_only[0] != author_uid
         ):
             return DetailResult(None, "author_mismatch")
@@ -297,9 +299,15 @@ class DetailCoordinator:
         if not item or dynamic_id(item) != key or item_author_mid(item) != author_uid:
             return DetailResult(None, "incomplete")
         if not complete_revision(item):
-            text = opus_body_without_media(item)
+            display = display_detail(item)
+            text = opus_body_without_media(item) if display else None
             return DetailResult(
-                None, "incomplete", (author_uid, text) if text else None
+                None,
+                "incomplete",
+                (author_uid, text) if text else None,
+                display_item=snapshot_for_identity(display, cookie)
+                if display
+                else None,
             )
         state.failures.pop(key, None)
         self._snapshots.pop((_identity_key(cookie), key), None)
