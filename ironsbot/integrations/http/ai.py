@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 import httpx
 
-from ironsbot.services.ai.client import AiRequestTimeoutError
+from ironsbot.services.ai.client import AiRequestConnectionError, AiRequestTimeoutError
 from ironsbot.services.ai.responses import AiResponseResult, parse_ai_response
 
 if TYPE_CHECKING:
@@ -128,7 +128,7 @@ def _failed_completion(
     if isinstance(last_failure, httpx.TimeoutException):
         raise TimeoutError from None
     if last_failure is not None:
-        raise ConnectionError(type(last_failure).__name__) from None
+        raise AiRequestConnectionError(attempts=tuple(attempts)) from None
     raise RuntimeError(AI_MODELS_EMPTY_ERROR)
 
 
