@@ -189,12 +189,6 @@ class DockerUpdateConfig(BaseModel):
     timeout_seconds: float = Field(
         default=default_value("operations.docker_update.timeout_seconds"), gt=0
     )
-    handoff_timeout_seconds: float = Field(
-        default=default_value("operations.docker_update.handoff_timeout_seconds"), gt=0
-    )
-    fallback_to_current_image_on_handoff_failure: bool = default_value(
-        "operations.docker_update.fallback_to_current_image_on_handoff_failure"
-    )
     # Absence permits anonymous pulls. Explicit environment overrides must be nonempty.
     registry_username: str = Field(
         default="", validate_default=False, exclude=True, repr=False

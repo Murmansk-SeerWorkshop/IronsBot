@@ -21,7 +21,6 @@ from ironsbot.services.operations.docker_models import (
 )
 
 from .daemon import (
-    HTTP_NOT_FOUND,
     create_archive_container,
     inspect_container_image_id,
     inspect_image_info,
@@ -78,49 +77,6 @@ class DockerClient:
                 f"/containers/{quote(container_name, safe='')}/restart",
                 params={"t": RESTART_CONTAINER_STOP_TIMEOUT_SECONDS},
             )
-            raise_for_docker_status(response)
-
-    async def container_uses_image(
-        self,
-        *,
-        container_name: str,
-        expected_image_id: str,
-        socket_path: str,
-        timeout_seconds: float,
-    ) -> bool:
-        if not await self.socket_exists(socket_path):
-            return False
-        transport = httpx.AsyncHTTPTransport(uds=socket_path)
-        async with httpx.AsyncClient(
-            transport=transport,
-            base_url="http://docker",
-            timeout=httpx.Timeout(timeout_seconds),
-        ) as client:
-            current_image_id = await inspect_container_image_id(client, container_name)
-        return current_image_id == expected_image_id
-
-    async def remove_container(
-        self,
-        *,
-        container_id: str,
-        socket_path: str,
-        timeout_seconds: float,
-    ) -> None:
-        if not await self.socket_exists(socket_path):
-            message = f"Docker socket not found: {socket_path}"
-            raise RuntimeError(message)
-        transport = httpx.AsyncHTTPTransport(uds=socket_path)
-        async with httpx.AsyncClient(
-            transport=transport,
-            base_url="http://docker",
-            timeout=httpx.Timeout(timeout_seconds),
-        ) as client:
-            response = await client.delete(
-                f"/containers/{quote(container_id, safe='')}",
-                params={"force": "true"},
-            )
-            if response.status_code == HTTP_NOT_FOUND:
-                return
             raise_for_docker_status(response)
 
     async def remove_image_if_unused(
