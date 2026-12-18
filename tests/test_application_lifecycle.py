@@ -14,6 +14,40 @@ class _ResourceUnavailableError(RuntimeError):
 
 
 @pytest.mark.asyncio
+async def test_shutdown_tracks_children_created_during_cancellation() -> None:
+    owner = TaskOwner()
+    started = asyncio.Event()
+    written = asyncio.Event()
+    closed = asyncio.Event()
+
+    async def write() -> None:
+        await asyncio.sleep(0)
+        assert not closed.is_set()
+        written.set()
+
+    async def parent() -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            with pytest.raises(RuntimeError, match="closed"):
+                owner.create(asyncio.Event().wait(), name="late-worker")
+            owner.create_draining(write(), name="late-write")
+
+    lifecycle = ApplicationLifecycle(
+        task_owner=owner, resource_shutdown_hooks=(("close", closed.set),)
+    )
+    owner.create(parent(), name="parent")
+    await started.wait()
+    async with asyncio.timeout(2):
+        await lifecycle.shutdown()
+    assert written.is_set() and closed.is_set()
+    assert not owner.tasks
+    with pytest.raises(RuntimeError, match="closed"):
+        owner.create_draining(write(), name="after-close")
+
+
+@pytest.mark.asyncio
 async def test_host_runs_one_lifespan_for_startup_and_shutdown() -> None:
     calls: list[str] = []
     lifecycle = ApplicationLifecycle(
