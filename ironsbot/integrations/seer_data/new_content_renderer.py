@@ -245,7 +245,7 @@ def _cache_key(  # noqa: PLR0913
     auto_expand_max_items: int,
 ) -> str:
     return render_request_cache_key(
-        "new_content_revision_v9_pool_resources",
+        "new_content_revision_v10_numeric_groups",
         (
             snapshot,
             display_categories,

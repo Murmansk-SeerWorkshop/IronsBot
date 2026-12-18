@@ -16,10 +16,11 @@ if TYPE_CHECKING:
     from ironsbot.services.seer.new_content import NewContentItem
     from ironsbot.services.seer.rendering.custom_pet_models import SkillDict
 
-_DIFF_TOKEN_RE = re.compile(
-    r"（BOSS(?:有效|无效)）|"
-    r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?|[\s\S]"
-)
+_NUMBER = r"(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?"
+# Require explicit signs on both sides so ordinary fractions and dates stay separate.
+_STAT = rf"[+-]{_NUMBER}(?:[ \t]*[/／][ \t]*[+-]{_NUMBER})+"
+_VALUE_RE = re.compile(rf"{_STAT}|[+-]?{_NUMBER}")
+_DIFF_TOKEN_RE = re.compile(rf"（BOSS(?:有效|无效)）|{_VALUE_RE.pattern}|[\s\S]")
 
 _LABELS = {
     "name": "名称",
@@ -90,6 +91,7 @@ _DESCRIPTION_FIELDS = frozenset(
 class DiffFragment:
     text: str
     kind: Literal["equal", "delete", "insert"] = "equal"
+    numeric: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,11 +107,13 @@ def _text(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2)
 
 
-def _replacement(old: str, new: str) -> tuple[DiffFragment, ...]:
+def _replacement(
+    old: str, new: str, *, parameter: bool = False
+) -> tuple[DiffFragment, ...]:
     return tuple(
-        fragment
-        for fragment in (DiffFragment(old, "delete"), DiffFragment(new, "insert"))
-        if fragment.text
+        DiffFragment(text, kind, parameter or bool(_VALUE_RE.fullmatch(text)))
+        for text, kind in ((old, "delete"), (new, "insert"))
+        if text
     )
 
 
@@ -205,7 +209,7 @@ def present_field_changes(item: NewContentItem) -> tuple[tuple[FieldDiff, ...], 
             if part != "payload"
         )
         fragments = (
-            _replacement(old, new)
+            _replacement(old, new, parameter=True)
             if path and path[-1] in _PARAMETER_FIELDS
             else _lines(old, new)
         )
