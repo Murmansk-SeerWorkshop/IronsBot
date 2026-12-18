@@ -140,9 +140,13 @@ class HeadlessWorkerSlot:
     name: str
     user_id: int
     client: HeadlessPoolClient
-    active: bool = False
+    active_category: str | None = None
     assignments: int = 0
     available_since: float = field(default_factory=monotonic)
+
+    @property
+    def active(self) -> bool:
+        return self.active_category is not None
 
     def game(self) -> Any | None:
         try:
@@ -211,6 +215,14 @@ class HeadlessRequestDispatcher:
         ):
             return 1
         return max(1, min(3, self.idle_worker_count))
+
+    @property
+    def active_request_categories(self) -> dict[int, str]:
+        return {
+            index: worker.active_category
+            for index, worker in enumerate(self._workers, start=1)
+            if worker.active_category is not None
+        }
 
     @property
     def pending_request_counts(self) -> dict[HeadlessRequestPriority, int]:
@@ -302,7 +314,7 @@ class HeadlessRequestDispatcher:
             if worker is None:
                 self._pending.appendleft(request)
                 return
-            worker.active = True
+            worker.active_category = _request_category(request.label)
             worker.assignments += 1
             request.active_worker = worker.name
             request.attempts += 1
@@ -456,7 +468,7 @@ class HeadlessRequestDispatcher:
                     request.deadline.remaining(),
                     retry,
                 )
-            worker.active = False
+            worker.active_category = None
             worker.available_since = monotonic()
             request.active_worker = None
             if retry and not request.future.done():
@@ -489,6 +501,19 @@ class HeadlessRequestDispatcher:
     def _raise_worker_disconnected() -> NoReturn:
         message = "Headless Seer worker is disconnected"
         raise DisconnectedError(message)
+
+
+def _request_category(label: str) -> str:
+    if label.startswith("peak-field-"):
+        return "巅峰数据"
+    if label.startswith("packet-"):
+        return "协议查询"
+    return {
+        "get_user_info": "基础资料",
+        "get_more_user_info": "扩展资料",
+        "get_user_online_info": "在线状态",
+        "get_team_info": "战队资料",
+    }.get(label, "其他查询")
 
 
 class PooledHeadlessGame:

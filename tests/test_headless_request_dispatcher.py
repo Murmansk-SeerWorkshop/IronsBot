@@ -138,6 +138,26 @@ async def _wait_for_event_count(
 
 
 @pytest.mark.asyncio
+async def test_active_categories_hide_raw_labels_and_clear_after_completion() -> None:
+    game, events, _ = _pool(2)
+    dispatcher = game._dispatcher
+    release = asyncio.Event()
+    tasks = [
+        asyncio.create_task(
+            dispatcher.submit(lambda client: client.step("busy", release), label=label)
+        )
+        for label in ("peak-field-12345", "secret-67890")
+    ]
+    await _wait_for_event_count(events, 2)
+    try:
+        assert dispatcher.active_request_categories == {1: "巅峰数据", 2: "其他查询"}
+    finally:
+        release.set()
+        await asyncio.gather(*tasks)
+    assert not dispatcher.active_request_categories
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("worker_count", [1, 2, 3, 4])
 async def test_peak_fields_use_available_workers_with_fixed_mode_order(
     worker_count: int,
