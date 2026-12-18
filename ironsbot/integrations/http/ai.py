@@ -50,21 +50,23 @@ class HttpAiCompletionClient:
         self,
         messages: list[HistoryMessage],
     ) -> AiResponseResult:
+        attempts: list[str] = []
         try:
             async with asyncio.timeout(self._config.timeout):
-                return await self._attempt_models(messages)
+                return await self._attempt_models(messages, attempts)
         except TimeoutError:
-            raise AiRequestTimeoutError from None
+            raise AiRequestTimeoutError(attempts=tuple(attempts)) from None
 
-    async def _attempt_models(self, messages: list[HistoryMessage]) -> AiResponseResult:
+    async def _attempt_models(
+        self, messages: list[HistoryMessage], attempts: list[str]
+    ) -> AiResponseResult:
         last_failure: Exception | AiResponseResult | None = None
         deadline = perf_counter() + self._config.timeout
-        attempts: list[str] = []
         for provider_name, provider in self._config.configured_providers:
             for model in provider.models:
                 remaining = deadline - perf_counter()
                 if remaining <= 0:
-                    raise AiRequestTimeoutError
+                    raise TimeoutError
                 label = f"{provider_name}/{model}"
                 try:
                     response = await self._client.post(
@@ -79,6 +81,9 @@ class HttpAiCompletionClient:
                         timeout=remaining,
                         follow_redirects=True,
                     )
+                except (asyncio.CancelledError, TimeoutError):
+                    attempts.append(f"{label}: TimeoutError")
+                    raise
                 except httpx.HTTPError as exc:
                     logger.warning(
                         "AI provider request failed: provider=%s model=%s error=%s",
@@ -112,13 +117,19 @@ class HttpAiCompletionClient:
                 if result.status_code in PROVIDER_FAILURE_STATUS_CODES:
                     break
 
-        if isinstance(last_failure, AiResponseResult):
-            return replace(last_failure, attempts=tuple(attempts))
-        if isinstance(last_failure, httpx.TimeoutException):
-            raise AiRequestTimeoutError from None
-        if last_failure is not None:
-            raise ConnectionError(type(last_failure).__name__) from None
-        raise RuntimeError(AI_MODELS_EMPTY_ERROR)
+        return _failed_completion(last_failure, attempts)
+
+
+def _failed_completion(
+    last_failure: Exception | AiResponseResult | None, attempts: list[str]
+) -> AiResponseResult:
+    if isinstance(last_failure, AiResponseResult):
+        return replace(last_failure, attempts=tuple(attempts))
+    if isinstance(last_failure, httpx.TimeoutException):
+        raise TimeoutError from None
+    if last_failure is not None:
+        raise ConnectionError(type(last_failure).__name__) from None
+    raise RuntimeError(AI_MODELS_EMPTY_ERROR)
 
 
 @dataclass(frozen=True, slots=True)
