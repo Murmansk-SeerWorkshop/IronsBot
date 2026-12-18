@@ -8,6 +8,7 @@ from inspect import isawaitable
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from ironsbot.core.platform import BotAccountRef, Platform
+from ironsbot.core.tasks import drain_task
 
 if TYPE_CHECKING:
     from collections.abc import Coroutine
@@ -181,8 +182,17 @@ class ApplicationLifecycle:
     async def shutdown(self) -> None:
         self._stopping = True
         self._pending_connections.clear()
-        if self.scheduler is not None:
-            await self.scheduler.shutdown()
+        # This coordinator cannot belong to the task owner it drains.
+        await drain_task(asyncio.create_task(self._shutdown(), name="app.shutdown"))
+
+    async def _shutdown(self) -> None:
+        try:
+            if self.scheduler is not None:
+                await self.scheduler.shutdown()
+        finally:
+            await self._close_resources()
+
+    async def _close_resources(self) -> None:
         await self._run_lifecycle_hooks(
             "shutdown",
             tuple(reversed(self.shutdown_hooks)),
