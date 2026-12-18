@@ -159,6 +159,17 @@ async def test_pending_event_is_independent_of_startup_switch_and_bot_count() ->
     assert send.await_count == 2  # noqa: PLR2004
 
 
+def test_changed_season_only_appears_in_game_update() -> None:
+    start = datetime(2026, 10, 16, 2, tzinfo=timezone.utc)
+    end = datetime(2026, 11, 16, 2, tzinfo=timezone.utc)
+    before = DataVersion("v1")
+    after = DataVersion("v2", season=(start, end))
+    event = DataUpdate("seerapi", before, after, start)
+    assert "巅峰赛季：2026-10-16 10:00:00 至 2026-11-16 10:00:00" in event.message()
+    assert "巅峰赛季" not in DataUpdate("seerapi", after, after, start).message()
+    assert "巅峰赛季" not in DataUpdate("aliases", before, after, start).message()
+
+
 @pytest.mark.parametrize("source,label", [("seerapi", "游戏"), ("aliases", "别名")])
 def test_update_message_has_producer_time_not_download_time(
     source: str, label: str
