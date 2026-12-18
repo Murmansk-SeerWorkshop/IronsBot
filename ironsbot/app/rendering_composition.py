@@ -48,6 +48,7 @@ _P = ParamSpec("_P")
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator
 
+    from ironsbot.app.lifecycle import TaskOwner
     from ironsbot.config.models.seer import RenderConfig
     from ironsbot.core.tasks import TaskSpawner
     from ironsbot.integrations.http.clients import HttpClients
@@ -162,9 +163,10 @@ def build_seer_rendering_components(
     render_config: RenderConfig,
     seer_database: SeerDatabase,
     *,
-    spawn: TaskSpawner,
+    task_owner: TaskOwner,
 ) -> tuple[SeerImageSource, RenderCoordinator, SeerRenderSessions]:
     """Build the single image source, rendered-image cache, and native gate."""
+    spawn = task_owner.create
     http_clients.seer_health.spawn = spawn
     official = OfficialSeerAssets(
         http_clients.origin,
@@ -195,10 +197,12 @@ def build_seer_rendering_components(
     coordinator = RenderCoordinator(
         partial(
             render_html_template,
+            resource_timeout=render_config.native_timeout_seconds,
             img_fetch_fn=resources.image,
             css_fetch_fn=resources.css,
         ),
         render_config.native_timeout_seconds,
+        spawn_native=task_owner.create_draining,
     )
     return (
         images,

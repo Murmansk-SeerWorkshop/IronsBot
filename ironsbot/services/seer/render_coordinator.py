@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
     from typing import Any
 
+    from ironsbot.core.tasks import TaskSpawner
     from ironsbot.services.seer.rendering import HtmlTemplateRenderer, TemplatePath
 
 
@@ -35,6 +36,7 @@ class RenderCoordinator:
 
     renderer: HtmlTemplateRenderer
     timeout_seconds: float
+    spawn_native: TaskSpawner | None = None
     _semaphore: asyncio.Semaphore = field(
         default_factory=lambda: asyncio.Semaphore(1),
         init=False,
@@ -171,10 +173,29 @@ class RenderCoordinator:
         assert execution is not None
         execution.stage = "queue"
         execution.step = "等待公共渲染队列"
-        async with self._semaphore:
+        if self.spawn_native is None:
+            async with self._semaphore:
+                execution.stage = "render"
+                execution.step = step
+                return await callback()
+
+        async def run() -> bytes:
             execution.stage = "render"
             execution.step = step
             return await callback()
+
+        # Queue admission is cancellable. Once admitted, the native callback
+        # owns the slot until completion, even if its caller has timed out.
+        await self._semaphore.acquire()
+        operation = run()
+        try:
+            worker = self.spawn_native(operation, name="render.native")
+        except BaseException:
+            operation.close()
+            self._semaphore.release()
+            raise
+        worker.add_done_callback(lambda _: self._semaphore.release())
+        return await asyncio.shield(worker)
 
 
 def _require_nonempty(image: bytes) -> None:
