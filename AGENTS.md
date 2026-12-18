@@ -23,6 +23,3 @@
   publication, production configuration changes or deployment.
 - Preserve work in progress, backups and source branches unless cleanup is
   explicitly authorized. Do not deploy or modify production configuration implicitly.
-- Do not read, edit, stage, format or restore the reserved working files
-  `ironsbot/integrations/seer_data/mintmark_series_resolvers.py` and
-  `tests/test_mintmark_series_ordinal_resolver.py` without separate user authorization.
