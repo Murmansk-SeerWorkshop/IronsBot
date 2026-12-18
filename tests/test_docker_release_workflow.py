@@ -33,6 +33,55 @@ CURRENT_ACTION_MAJORS = {
 PIP_AUDIT_TIMEOUT_MINUTES = 10
 
 
+def test_compose_isolates_napcat_credentials_and_routes(tmp_path: Path) -> None:
+    docker = shutil.which("docker")
+    if not docker:
+        pytest.skip("Docker CLI unavailable")
+    import json
+
+    shutil.copyfile(ROOT / "docker-compose.yml", tmp_path / "compose.yml")
+    (tmp_path / ".env.prod").write_text(
+        "APP_SECRET_10001=official\nAI_KEY_TEST=ai\nONEBOT_ACCESS_TOKEN=shared\n",
+        encoding="utf-8",
+    )
+    env = {**os.environ, "NAPCAT_WEB_TOKEN": "web"}
+    env.pop("ONEBOT_ACCESS_TOKEN", None)
+    env.pop("IRONSBOT_PORT", None)
+    for port in ("8080", "9090"):
+        if port != "8080":
+            env["IRONSBOT_PORT"] = port
+        output = subprocess.check_output(
+            [
+                docker,
+                "compose",
+                "-p",
+                "ironsbot-test",
+                "-f",
+                "compose.yml",
+                "--env-file",
+                ".env.prod",
+                "config",
+                "--format",
+                "json",
+            ],
+            cwd=tmp_path,
+            env=env,
+            timeout=45,
+        )
+        services = json.loads(output)["services"]
+        bot = services["ironsbot"]["environment"]
+        napcat = services["napcat"]["environment"]
+        assert bot["APP_SECRET_10001"] == "official" and bot["AI_KEY_TEST"] == "ai"
+        assert "APP_SECRET_10001" not in napcat and "AI_KEY_TEST" not in napcat
+        assert "NAPCAT_WEB_TOKEN" not in bot and napcat["NAPCAT_WEB_TOKEN"] == "web"
+        assert (
+            bot["ONEBOT_ACCESS_TOKEN"] == napcat["NAPCAT_REVERSE_WS_TOKEN"] == "shared"
+        )
+        assert bot["IRONSBOT_PORT"] == port
+        assert services["ironsbot"]["ports"][0]["target"] == int(port)
+        assert napcat["NAPCAT_REVERSE_WS_POST"] == f"ws://ironsbot:{port}/onebot/v11/ws"
+
+
 def test_main_merges_do_not_publish_intermediate_images() -> None:
     # PyYAML interprets an unquoted "on" as a boolean with its default loader.
     triggers = yaml.load(WORKFLOW.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)[
