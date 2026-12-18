@@ -435,6 +435,41 @@ def _seed_accountless_qq_official_state(root: Path) -> None:
     )
 
 
+@pytest.mark.parametrize("sidecars", ["none", "wal", "wal-shm"])
+def test_preflight_preserves_wal_bundle(tmp_path: Path, sidecars: str) -> None:
+    root = tmp_path / "data"
+    _seed_legacy_platform_state(root)
+    path = root / "state/qq_state.sqlite"
+    pending = sidecars != "none"
+    bundle: dict[Path, bytes] = {}
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+        if pending:
+            db.execute("DELETE FROM player_bindings")
+            db.commit()
+            for suffix in ("", "-wal", "-shm"):
+                if suffix == "-shm" and sidecars == "wal":
+                    continue
+                file = Path(f"{path}{suffix}")
+                bundle[file] = file.read_bytes()
+    for file, data in bundle.items():
+        file.write_bytes(data)
+
+    def snapshot() -> dict[Path, tuple[int, bytes]]:
+        return {
+            file: (file.stat().st_mtime_ns, file.read_bytes())
+            for file in root.rglob("*")
+            if file.is_file()
+        }
+
+    before = snapshot()
+    result = migrate_platform_state_identities(data_root=root)
+    assert result.migrated_rows.get("player_bindings", 0) == int(not pending)
+    after = snapshot()
+    assert after.keys() == before.keys()
+    assert after == before
+
+
 def test_platform_state_migration_dry_run_is_read_only(tmp_path: Path) -> None:
     data_root = tmp_path / "data"
     _seed_legacy_platform_state(data_root)
