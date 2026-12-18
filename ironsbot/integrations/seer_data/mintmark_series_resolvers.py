@@ -338,24 +338,22 @@ class MintmarkSeriesResolver:
         arg: str,
     ) -> Iterable[MintmarkORM]:
         parsed = _parse_series_ordinal_arg(arg)
-        ordinal: int | None = None
-        type_query = ""
-        if parsed is not None:
-            raw_prefix, ordinal = parsed
-            class_ids = self._resolve_class_ids(sessions, raw_prefix)
-        else:
-            class_ids = []
-            for raw_prefix, candidate_type_query in _iter_series_type_splits(arg):
-                class_ids = self._resolve_class_ids(sessions, raw_prefix)
-                if class_ids:
-                    type_query = candidate_type_query
-                    break
-        if not class_ids:
-            return ()
+        ordinal = parsed[1] if parsed else None
+        candidates = ((parsed[0], ""),) if parsed else _iter_series_type_splits(arg)
 
         data_session = sessions.get(self.data_db)
         if data_session is None:
             logger.warning(f"{self!r}: 未找到数据数据库会话")
+            return ()
+
+        labels = None
+        for prefix, suffix in candidates:
+            if labels is None:
+                labels = self._class_labels(data_session, sessions.get(self.alias_db))
+            if class_ids := self._resolve_class_ids(labels, prefix):
+                type_query = suffix
+                break
+        else:
             return ()
 
         type_results: list[MintmarkORM] = []
@@ -396,21 +394,14 @@ class MintmarkSeriesResolver:
             mintmark for mintmark in mintmarks if not mintmark.connected_universal_parts
         ]
 
-    def _resolve_class_ids(
-        self,
-        sessions: dict[str, SQLModelSession],
-        raw_prefix: str,
-    ) -> list[int]:
-        data_session = sessions.get(self.data_db)
-        if data_session is None:
-            logger.warning(f"{self!r}: 未找到数据数据库会话")
-            return []
-
+    @staticmethod
+    def _class_labels(
+        data_session: SQLModelSession, alias_session: SQLModelSession | None
+    ) -> dict[int, list[str]]:
         classes = data_session.exec(select(MintmarkClassCategoryORM)).all()
         labels: dict[int, list[str]] = {
             item.id: [item.name, item.name.removesuffix("系列")] for item in classes
         }
-        alias_session = sessions.get(self.alias_db)
         if alias_session is not None:
             try:
                 aliases = alias_session.exec(select(MintmarkClassAliasORM)).all()
@@ -422,6 +413,10 @@ class MintmarkSeriesResolver:
                         labels[alias.target_id].extend(
                             (alias.name, alias.name.removesuffix("系列"))
                         )
+        return labels
+
+    @staticmethod
+    def _resolve_class_ids(labels: dict[int, list[str]], raw_prefix: str) -> list[int]:
         rule = TextMatchRule(normalize_key)
         exact = rule.select(
             raw_prefix, labels, names=labels.__getitem__, allow_partial=False
