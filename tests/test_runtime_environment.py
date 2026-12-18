@@ -50,6 +50,14 @@ def test_runtime_environment_preserves_process_values(tmp_path: Path) -> None:
     }
 
 
+def test_dotenv_does_not_expand_process_or_file_references(tmp_path: Path) -> None:
+    (tmp_path / ".env").write_text("BASE=base\n", encoding="utf-8")
+    (tmp_path / ".env.prod").write_text("COPY=${BASE}:${PATH}\n", encoding="utf-8")
+    env = {"BASE": "process"}
+    load_runtime_environment(directory=tmp_path, env=env)
+    assert env == {"BASE": "process", "COPY": "${BASE}:${PATH}"}
+
+
 def test_runtime_environment_defaults_to_prod_scope(tmp_path: Path) -> None:
     (tmp_path / ".env.prod").write_text("PRODUCTION=yes\n", encoding="utf-8")
     env: dict[str, str] = {}
