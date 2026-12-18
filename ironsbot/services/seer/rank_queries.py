@@ -769,6 +769,7 @@ class RankQueryService:
             actor=actor,
             label=label,
             semantic_request=semantic_request,
+            cancel_unshared=semantic_request is not None and self._quotas is not None,
         )
 
 
