@@ -33,6 +33,25 @@ CURRENT_ACTION_MAJORS = {
 PIP_AUDIT_TIMEOUT_MINUTES = 10
 
 
+def test_main_merges_do_not_publish_intermediate_images() -> None:
+    # PyYAML interprets an unquoted "on" as a boolean with its default loader.
+    triggers = yaml.load(WORKFLOW.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)[
+        "on"
+    ]
+    assert set(triggers) == {"push", "workflow_dispatch"}
+    assert triggers["push"] == {"tags": ["v*"]}
+    job = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["docker"]
+    assert job["if"] == "github.event_name == 'push' || github.ref == 'refs/heads/main'"
+    metadata = next(
+        step["with"] for step in job["steps"] if step.get("id") == "metadata"
+    )
+    assert metadata["flavor"] == "latest=false"
+    assert [line for line in metadata["tags"].splitlines() if "latest" in line] == [
+        "type=raw,value=latest,enable=${{ github.event_name == 'workflow_dispatch' "
+        "&& github.ref == 'refs/heads/main' }}"
+    ]
+
+
 def test_seer_password_deployment_docs_require_plaintext_input() -> None:
     env_example = ENV_EXAMPLE.read_text(encoding="utf-8")
     unraid_template = UNRAID_TEMPLATE.read_text(encoding="utf-8")
