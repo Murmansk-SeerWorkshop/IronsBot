@@ -1,3 +1,5 @@
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from typing import Any, cast
 
@@ -268,6 +270,39 @@ async def test_bili_public_names_persist_and_reject_stale_or_invalid_updates(
     restored = accounts.BiliAccountNames(load_name=history.public_account_name)
     assert restored.name_for_uid(uid) == "新昵称"
     assert restored.name_for_uid(uid + 1) is None
+
+
+def test_failed_account_name_write_can_replay_same_observation(tmp_path: Path) -> None:
+    from ironsbot.integrations.storage.bilibili_history import (
+        SqliteBiliDynamicHistoryStore,
+    )
+
+    path = tmp_path / "history.sqlite"
+    history = SqliteBiliDynamicHistoryStore(path, 100)
+    names = accounts.BiliAccountNames(
+        load_name=history.public_account_name,
+        save_name=history.save_public_account_name,
+    )
+    uid = FIRE_BILI_UID
+    names.observe(uid, "previous", 100)
+    with closing(sqlite3.connect(path)) as db:
+        db.execute(
+            "CREATE TRIGGER reject_update BEFORE UPDATE ON public_account_names "
+            "BEGIN SELECT RAISE(ABORT, 'simulated failure'); END"
+        )
+        names.observe(uid, "latest", 200)
+        assert names.name_for_uid(uid) == "latest"
+        assert history.public_account_name(uid) == ("previous", 100)
+        db.execute("DROP TRIGGER reject_update")
+
+    names.observe(uid, "stale", 150)
+    names.observe(uid, "conflicting", 200)
+    assert history.public_account_name(uid) == ("previous", 100)
+    names.observe(uid, "latest", 200)
+    assert SqliteBiliDynamicHistoryStore(path, 100).public_account_name(uid) == (
+        "latest",
+        200,
+    )
 
 
 def test_bili_account_alias_lookups_preserve_ambiguous_public_names() -> None:
