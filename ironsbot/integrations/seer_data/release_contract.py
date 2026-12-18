@@ -33,7 +33,49 @@ _REQUIRED_TABLES: frozenset[str] = frozenset(
 _REQUIRED_COLUMNS: dict[str, frozenset[str]] = {
     "peak_cost_pool": frozenset({"id", "cost", "start_time", "end_time"}),
     "pet": frozenset({"peak_cost_pool_id"}),
-    "pet_special_effect": frozenset({"display_in_pet_info"}),
+    "pet_special_effect": frozenset(
+        {
+            "pet_id",
+            "sort_id",
+            "effect_key",
+            "display_in_pet_info",
+            "glossary_id",
+            "status_id",
+            "name",
+            "description",
+        }
+    ),
+    "pet_special_effect_source": frozenset(
+        {
+            "pet_id",
+            "effect_key",
+            "source_kind",
+            "source_id",
+            "resolution_rule",
+            "source_detail",
+        }
+    ),
+    "pet_soulmark_display": frozenset(
+        {"pet_id", "soulmark_id", "display_order", "display_kind"}
+    ),
+    "soulmark_icon": frozenset(
+        {"pet_id", "soulmark_id", "icon_id", "icon_png", "icon_png_content_type"}
+    ),
+    "pet_soulmark_display_addition": frozenset(
+        {
+            "pet_id",
+            "display_id",
+            "display_order",
+            "description",
+            "analyze_description",
+            "formatting_adjustment",
+            "intensified",
+            "intensified_to_id",
+            "is_adv",
+            "pve_effective",
+            "tags_json",
+        }
+    ),
     "pet_special_effect_icon": frozenset(
         {
             "pet_id",
@@ -129,7 +171,8 @@ def validate_published_seerapi_release(engine: Engine) -> None:
                 text("SELECT name FROM sqlite_master WHERE type = 'table'")
             ).scalars()
         }
-        missing_tables = sorted(_REQUIRED_TABLES - tables)
+        required = _REQUIRED_TABLES.union(_REQUIRED_COLUMNS)
+        missing_tables = sorted(required - tables)
         if missing_tables:
             raise SeerApiReleaseContractError.missing_tables(missing_tables)
         for table, required_columns in _REQUIRED_COLUMNS.items():
@@ -162,7 +205,7 @@ def validate_published_seerapi_release(engine: Engine) -> None:
     if metadata.get(_PET_EFFECT_CONTRACT_KEY) != "3":
         raise SeerApiReleaseContractError.invalid_metadata(_PET_EFFECT_CONTRACT_KEY)
     declared_tables = _parse_schema_tables(metadata.get(_SCHEMA_TABLES_KEY))
-    if not _REQUIRED_TABLES.issubset(declared_tables):
+    if not required.issubset(declared_tables):
         raise SeerApiReleaseContractError.invalid_schema_manifest()
     if not set(declared_tables).issubset(tables):
         raise SeerApiReleaseContractError.missing_tables(
