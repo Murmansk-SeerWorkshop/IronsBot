@@ -25,9 +25,6 @@ class AiHttpResponse(Protocol):
     @property
     def status_code(self) -> int: ...
 
-    @property
-    def text(self) -> str: ...
-
     def json(self) -> object: ...
 
 
@@ -73,7 +70,7 @@ class HttpAiCompletionClient:
                         "AI provider request failed: provider=%s model=%s error=%s",
                         provider_name,
                         model,
-                        exc,
+                        type(exc).__name__,
                     )
                     last_failure = exc
                     continue
@@ -91,7 +88,7 @@ class HttpAiCompletionClient:
                     provider_name,
                     model,
                     result.status_code,
-                    result.error_detail,
+                    result.error_title,
                 )
                 last_failure = result
                 if result.status_code in AUTH_FAILURE_STATUS_CODES:
@@ -100,9 +97,9 @@ class HttpAiCompletionClient:
         if isinstance(last_failure, AiResponseResult):
             return last_failure
         if isinstance(last_failure, httpx.TimeoutException):
-            raise AiRequestTimeoutError from last_failure
+            raise AiRequestTimeoutError from None
         if last_failure is not None:
-            raise last_failure
+            raise ConnectionError(type(last_failure).__name__) from None
         raise RuntimeError(AI_MODELS_EMPTY_ERROR)
 
 
@@ -155,7 +152,7 @@ async def check_ai_api(settings: AiApiSettings) -> AiApiTestResult:
         return AiApiTestResult(
             ok=False,
             elapsed_ms=_elapsed_ms(started_at),
-            error=f"网络请求失败：{exc}",
+            error=f"网络请求失败：{type(exc).__name__}",
         )
 
     elapsed_ms = _elapsed_ms(started_at)
@@ -165,7 +162,7 @@ async def check_ai_api(settings: AiApiSettings) -> AiApiTestResult:
             ok=False,
             elapsed_ms=elapsed_ms,
             status_code=parsed.status_code,
-            error=f"{parsed.error_title}：{parsed.error_detail}",
+            error=parsed.error_title,
         )
 
     return AiApiTestResult(
@@ -231,13 +228,11 @@ def _parse_http_response(response: AiHttpResponse) -> AiResponseResult:
         return parse_ai_response(
             response.status_code,
             None,
-            raw_text=response.text,
             valid_json=False,
         )
     return parse_ai_response(
         response.status_code,
         data,
-        raw_text=response.text,
     )
 
 
