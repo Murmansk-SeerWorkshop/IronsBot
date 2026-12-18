@@ -25,6 +25,17 @@ async def run_delivery_batches(
     batch_size: int,
 ) -> None:
     for start in range(0, len(targets), batch_size):
-        await asyncio.gather(
-            *(send(target) for target in targets[start : start + batch_size])
-        )
+        tasks: list[asyncio.Future[None]] = []
+        try:
+            tasks.extend(
+                asyncio.ensure_future(send(target))
+                for target in targets[start : start + batch_size]
+            )
+            await asyncio.gather(*tasks)
+        except BaseException:
+            # Do not release the execution lease while siblings are still running.
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
