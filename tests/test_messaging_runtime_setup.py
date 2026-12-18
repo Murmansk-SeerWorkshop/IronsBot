@@ -305,9 +305,11 @@ def test_shared_message_subscription_id_does_not_bypass_group_restriction(
     messaging = _messaging_resources(
         tmp_path / "subscriptions.sqlite",
         schedules=[task],
-        group_policy={"1002": ["web_activity"]},
+        group_policy={"1001": ["web_activity"], "1002": ["web_activity"]},
     )
     assert messaging._schedule_subscription_options(_group(1002)) == []
+    assert messaging.push_time_options(_group(1002)) == []
+    assert len(messaging.push_time_options(_group(1001))) == 1
 
 
 @pytest.mark.asyncio
