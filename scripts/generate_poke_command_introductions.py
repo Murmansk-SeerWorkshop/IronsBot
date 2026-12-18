@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from argparse import ArgumentParser
 from contextlib import chdir
 from datetime import datetime
@@ -27,7 +28,7 @@ if str(ROOT) not in sys.path:
 
 
 def _command_ids() -> tuple[str, ...]:
-    previous = os.environ.get("APP_CONFIG_PATH")
+    previous = {key: os.environ.get(key) for key in ("APP_CONFIG_PATH", "TZ")}
     with TemporaryDirectory() as directory, chdir(directory):
         os.environ["APP_CONFIG_PATH"] = str(ROOT / "config.example.toml")
         try:
@@ -36,10 +37,13 @@ def _command_ids() -> tuple[str, ...]:
             application = bootstrap()
             return tuple(sorted(application.resources.commands.command_ids))
         finally:
-            if previous is None:
-                os.environ.pop("APP_CONFIG_PATH", None)
-            else:
-                os.environ["APP_CONFIG_PATH"] = previous
+            for key, value in previous.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+            if (tzset := getattr(time, "tzset", None)) is not None:
+                tzset()
 
 
 def _reviewed_introductions(path: Path) -> dict[str, str]:
