@@ -58,10 +58,8 @@ def build_portable_team_resource_operations(
             context: MessageInputContext,
         ) -> OutboundMessage:
             return team_query.subscription_reply(
-                OutboundMessage.from_text(
-                    await team_query.query(
-                        (item.team_id,), _team_query_actor(context, service)
-                    )
+                await team_query.query(
+                    (item.team_id,), _team_query_actor(context, service)
                 ),
                 context,
                 sessions,

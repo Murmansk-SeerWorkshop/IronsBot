@@ -65,6 +65,11 @@ class CommandReplyDelivery:
                         result,
                         "send",
                     )
+            except BaseException:
+                if message.prompt is not None:
+                    self.sessions.discard_prompt(context, message.prompt.id)
+                raise
+            else:
                 return result
             finally:
                 if observer is not None and (result is None or not result.delivered):

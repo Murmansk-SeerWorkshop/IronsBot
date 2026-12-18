@@ -114,6 +114,8 @@ class PortableMenuSpec(Generic[_T]):
     child: bool = False
     refresh_on_return: MenuResume | None = None
     exit_label: str | None = None
+    delivery_key: str | None = None
+    on_delivered: Callable[[], None] | None = None
 
     def __post_init__(self) -> None:
         if self.labels and len(self.labels) != len(self.choices):
@@ -185,6 +187,8 @@ class _PendingSelection:
     message: OutboundMessage | None = None
     refresh_on_return: MenuResume | None = None
     exit_label: str | None = None
+    delivery_key: str | None = None
+    on_delivered: Callable[[], None] | None = None
 
 
 @dataclass(frozen=True, slots=True)

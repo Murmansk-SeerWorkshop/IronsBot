@@ -51,9 +51,7 @@ def build_team_query_operation(
             r"\d+(?:\s+\d+)*", reference
         ):
             return service.subscription_reply(
-                OutboundMessage.from_text(
-                    await service.query(service.parse_team_ids(reference), actor)
-                ),
+                await service.query(service.parse_team_ids(reference), actor),
                 context,
                 sessions,
             )
@@ -71,9 +69,7 @@ def build_team_query_operation(
                 or features.is_actor_superuser(message.actor),
             )
             return service.subscription_reply(
-                OutboundMessage.from_text(
-                    await service.query_player_team(player_id, actor)
-                ),
+                await service.query_player_team(player_id, actor),
                 context,
                 sessions,
             )

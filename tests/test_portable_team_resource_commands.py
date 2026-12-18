@@ -26,6 +26,7 @@ from ironsbot.services.portable_team_resource_commands import (
     build_portable_team_resource_operations,
 )
 from ironsbot.services.seer.player_id_resolver import PlayerIdResolution
+from ironsbot.services.seer.query_result import QueryReply
 from ironsbot.services.seer.team import PlayerTeamLookup
 from ironsbot.services.team.overview import TeamOverviewItem
 from ironsbot.services.team.resource_commands import team_resource_command_contracts
@@ -123,9 +124,9 @@ class _PlayerResolver:
 class _TeamQuery:
     @staticmethod
     def subscription_reply(
-        message: OutboundMessage, _context: object, _sessions: object
+        message: QueryReply, _context: object, _sessions: object
     ) -> OutboundMessage:
-        return message
+        return message.to_outbound()
 
     team_id: int | None = None
     detail_queries: list[tuple[int, ...]] = field(default_factory=list)
@@ -133,9 +134,9 @@ class _TeamQuery:
     async def lookup_player_team(self, _player_id: int) -> PlayerTeamLookup:
         return PlayerTeamLookup(team_id=self.team_id)
 
-    async def query(self, team_ids: tuple[int, ...], _actor: object) -> str:
+    async def query(self, team_ids: tuple[int, ...], _actor: object) -> QueryReply:
         self.detail_queries.append(team_ids)
-        return f"战队详情：{team_ids[0]}"
+        return QueryReply(text=f"战队详情：{team_ids[0]}")
 
 
 def _operations(
