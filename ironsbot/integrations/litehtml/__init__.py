@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Coroutine
-from functools import cache
+from functools import cache, partial
 from importlib.metadata import distribution
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
@@ -75,6 +75,7 @@ async def render_html(  # noqa: PLR0913 - exact render options and explicit reso
     allow_refit: bool,
     img_fetch_fn: ImageFetcher,
     css_fetch_fn: CssFetcher,
+    resource_timeout: float = 45.0,
 ) -> bytes:
     """Preserve the existing template renderer's native options exactly."""
 
@@ -84,6 +85,24 @@ async def render_html(  # noqa: PLR0913 - exact render options and explicit reso
         nonlocal resource_failed
         resource_failed = True
         logger.error("native HTML resource callback failed: %s", kind.__name__)
+
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + resource_timeout
+
+    async def bounded_resource(
+        fetch: ImageFetcher | CssFetcher, url: str
+    ) -> bytes | str | None:
+        # Return control to the native caller before reporting failure. Never
+        # cancel the native future while its callback still owns Python objects.
+        if loop.time() >= deadline:
+            native_error(TimeoutError)
+            return None
+        try:
+            async with asyncio.timeout_at(deadline):
+                return await fetch(url)
+        except TimeoutError:
+            native_error(TimeoutError)
+            return None
 
     native_data_scheme = True
     debug = False
@@ -102,9 +121,9 @@ async def render_html(  # noqa: PLR0913 - exact render options and explicit reso
         native_error,
         asyncio.run_coroutine_threadsafe,
         urljoin,
-        asyncio.get_running_loop(),
-        img_fetch_fn,
-        css_fetch_fn,
+        loop,
+        partial(bounded_resource, img_fetch_fn),
+        partial(bounded_resource, css_fetch_fn),
         native_data_scheme,
         debug,
     )

@@ -16,6 +16,7 @@ HTML_TEMPLATE_RENDERER_SOURCE_PATH = Path(__file__).resolve()
 
 
 class HtmlResourceCallbacks(TypedDict, total=False):
+    resource_timeout: float
     img_fetch_fn: Callable[[str], Coroutine[Any, Any, bytes | None]]
     css_fetch_fn: Callable[[str], Coroutine[Any, Any, str | None]]
 
@@ -45,6 +46,7 @@ async def render_html_template(
         base_url=base_url,
         max_width=max_width,
         allow_refit=allow_refit,
+        resource_timeout=resource_callbacks.get("resource_timeout", 45.0),
         img_fetch_fn=resource_callbacks.get("img_fetch_fn", local_image),
         css_fetch_fn=resource_callbacks.get("css_fetch_fn", local_css),
     )

@@ -72,10 +72,11 @@ async def main():
         await release.wait()
         return png
     async def render(path, name, values, **kwargs):
-        body = '<img src="test.png">' if name == "slow" else 'test'
+        body = '<img src="test.png">' if name in {"slow", "stuck"} else 'test'
         return await render_html('<body style="width:100px">'+body+'</body>',
             base_url="https://example.invalid/", max_width=100, allow_refit=False,
-            img_fetch_fn=image, css_fetch_fn=css)
+            img_fetch_fn=image, css_fetch_fn=css,
+            resource_timeout=0.8 if name == "stuck" else 10)
     gate = RenderCoordinator(render, 10, spawn_native=owner.create_draining)
     png = await gate.render("", "normal", {})
     assert png.startswith(b"\x89PNG")
@@ -92,7 +93,19 @@ async def main():
     assert not queued.done()
     release.set()
     assert await queued == png
-    await owner.cancel_all()
+    started.clear()
+    release.clear()
+    gate.timeout_seconds = 0.5
+    try:
+        await gate.render("", "stuck", {})
+    except RenderFailureError as error:
+        assert error.result.exception_type == "TimeoutError" and started.is_set()
+    else:
+        raise AssertionError("expected stuck callback to outlive caller")
+    gate.timeout_seconds = 5
+    assert await gate.render("", "recovered", {}) == png
+    await asyncio.wait_for(owner.cancel_all(), 2)
+    assert not owner.tasks
 
 initialize_fontconfig()
 asyncio.run(main())
