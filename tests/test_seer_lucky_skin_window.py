@@ -693,6 +693,57 @@ def test_daily_results_are_cached_per_configured_player(tmp_path: Path) -> None:
     assert len(delivery.messages) == EXPECTED_DAILY_NOTICES
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("after_attempt", [False, True])
+async def test_daily_sender_error_does_not_retry_or_block_next_recipient(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    after_attempt: bool,
+) -> None:
+    service, _game, delivery, _bindings, _headless = _service(tmp_path)
+    original_send = delivery.send_daily_notice
+    attempts: list[ActorRef] = []
+
+    async def send(
+        actor: ActorRef,
+        message: str | LuckySkinWindowResult,
+        *,
+        day: str,
+    ) -> bool:
+        attempts.append(actor)
+        if actor == _actor(1001):
+            if after_attempt:
+                await original_send(actor, message, day=day)
+            raise RuntimeError
+        return await original_send(actor, message, day=day)
+
+    monkeypatch.setattr(delivery, "send_daily_notice", send)
+    await service.send_daily_notifications()
+
+    assert attempts == [_actor(1001), _actor(1002)]
+    expected = [_actor(1001), _actor(1002)] if after_attempt else [_actor(1002)]
+    assert [actor for actor, _message, _day in delivery.messages] == expected
+
+
+@pytest.mark.asyncio
+async def test_daily_sender_cancellation_stops_remaining_recipients(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service, _game, delivery, _bindings, _headless = _service(tmp_path)
+    send = AsyncMock(side_effect=asyncio.CancelledError())
+    monkeypatch.setattr(delivery, "send_daily_notice", send)
+
+    with pytest.raises(asyncio.CancelledError):
+        await service.send_daily_notifications()
+
+    send.assert_awaited_once()
+    assert send.await_args is not None
+    assert send.await_args.args[0] == _actor(1001)
+    assert not delivery.messages
+
+
 def test_subscription_option_requires_the_matching_binding(tmp_path: Path) -> None:
     service, _game, _delivery, bindings, _headless = _service(tmp_path)
 

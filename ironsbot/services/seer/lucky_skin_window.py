@@ -428,11 +428,18 @@ class LuckySkinWindowService:
                     account.player_id,
                 )
                 message = "❌ 幸运橱窗数据暂时不可用，请稍后使用“橱窗”查询。"
-            await self._notification_sender.send_daily_notice(
-                actor,
-                message,
-                day=self.day_key(),
-            )
+            try:
+                await self._notification_sender.send_daily_notice(
+                    actor,
+                    message,
+                    day=self.day_key(),
+                )
+            except Exception as error:  # noqa: BLE001 - isolate recipient delivery
+                logger.warning(
+                    "lucky skin window daily sender raised: recipient=%s error=%s",
+                    reference_digest(actor.id),
+                    type(error).__name__,
+                )
 
     def _validated_account_for_actor(
         self,
