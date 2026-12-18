@@ -272,15 +272,6 @@ def _skill_belongs_to_existing_pet(
     return False
 
 
-def new_content_root_category_items(
-    snapshot: NewContentSnapshot, category: NewContentCategory
-) -> tuple[NewContentItem, ...]:
-    """Return the items counted by the root category heading."""
-    if category == "pet":
-        return _new_content_category_preview_additions(snapshot, category)
-    return snapshot.items_for(category)
-
-
 def format_new_content_category_count(
     items: tuple[NewContentItem, ...],
 ) -> str:
