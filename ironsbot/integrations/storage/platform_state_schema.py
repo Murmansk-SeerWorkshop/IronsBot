@@ -44,6 +44,7 @@ from ironsbot.integrations.storage.platform_state_platform_copy import (
     copy_platform_player_query_usage,
     copy_platform_rank_display_limits,
     copy_platform_team_resources,
+    platform_account_id,
     platform_actor_from_row,
 )
 from ironsbot.services.identity_principals import default_actor_principal
@@ -492,7 +493,8 @@ def _copy_platform_ai_memory(
     qq_official_account_id: str | None,
 ) -> None:
     for row in state_rows(source, "messages"):
-        if "principal_kind" in row:
+        columns = row.keys()
+        if "principal_kind" in columns:
             target.execute(
                 "INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 tuple(row),
@@ -501,14 +503,12 @@ def _copy_platform_ai_memory(
         principal = default_actor_principal(
             platform_actor_from_row(row, qq_official_account_id)
         )
-        account_id = (
-            str(row["conversation_account_id"])
-            if "conversation_account_id" in row
-            else (
-                qq_official_account_id or ""
-                if str(row["conversation_platform"]) == Platform.QQ_OFFICIAL.value
-                else ""
-            )
+        account_id = platform_account_id(
+            row,
+            "conversation",
+            str(row["conversation_platform"]),
+            qq_official_account_id,
+            location="messages",
         )
         target.execute(
             "INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
