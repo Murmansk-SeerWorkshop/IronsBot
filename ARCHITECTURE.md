@@ -2073,6 +2073,26 @@ Do not install operating-system packages at runtime or put noncommercial tools
 into the public distribution. Legacy monolithic private images remain protected
 until an explicitly authorized migration; they are not the target delivery model.
 
+### Public main: working baseline
+
+Use the existing public `main` checkout for ordinary scoped work. A task does
+not require its own repository copy. Keep independent changes in separate
+commits. See the [working rules](docs/engineering-workflow.md#日常开发与隔离)
+for isolation, authorization and cleanup. Private extension branches keep
+their own history and release boundaries.
+
+The following **baseline** describes the public tree at `f77138c384` (PRs
+#105–109). These are observable contracts, not instructions to replay old
+branches or restore a database:
+
+| Owner | Behaviour and limit | Regression evidence |
+| --- | --- | --- |
+| Rank observations | Committed page or miss changes invalidate confirmed positions for the same board and cycle, even when scores tie. An older in-flight read cannot repopulate a newer revision. Revisions are local to the shared cache instance. | [Cycle changes](tests/test_rank_observation_time.py), [late reads](tests/test_player_observation_reuse.py) |
+| AI memory | The same QQ user can reuse long-term memory across OneBot accounts. Current-session exclusions still apply. An unlinked official ID with the same text is not that QQ user. | [Memory ownership](tests/test_ai_memory_service.py) |
+| Official identity | Without a trusted link, an account-scoped official actor owns business state by application and OpenID. Do not strip group scope from delivery addresses or infer permissions. Offline migration checks existing databases and stops on conflicting keys. | [Migration](tests/test_platform_state_migration.py), [identity resolution](tests/test_identity_principals.py) |
+| Render storage | A writer owns the directory during publication or cleanup, not for the process lifetime. Contention rejects the competing write without discarding the rendered image. | [Cross-process handoff](tests/test_seer_render_cache_storage.py) |
+| Recovery notices | Claim a verified recovery before sending. Retry only confirmed non-handoffs once within the original 15-minute window. The outbox must not retry independently. Unknown outcomes and restarts do not replay the event. This does not establish a game-wide outage detector. | [Recovery and outbox](tests/test_game_recovery.py) |
+
 ### Original History Ownership
 
 Runtime changes and repository history have separate ownership. Authorized pushes
