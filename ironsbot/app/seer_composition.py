@@ -245,6 +245,10 @@ def build_seer_components(  # noqa: PLR0913, PLR0915 - explicit composition boun
 ) -> SeerComponents:
     """Build all Seer query and render services in dependency order."""
     player_accounts = settings.player_accounts
+    weekly_service = partial(
+        NewContentService,
+        group_awakened_cards=settings.seer.new_content.group_awakened_cards,
+    )
     player_accounts.bind_conversation_principals(
         identity_principals.conversation_principal
     )
@@ -384,7 +388,7 @@ def build_seer_components(  # noqa: PLR0913, PLR0915 - explicit composition boun
                     ),
                     fallback=peak_pet_rank_text,
                 ),
-                NewContentService(PublishedNewContentRepository(inputs.data)),
+                weekly_service(PublishedNewContentRepository(inputs.data)),
             )
 
     async def render_window(
@@ -420,7 +424,7 @@ def build_seer_components(  # noqa: PLR0913, PLR0915 - explicit composition boun
     @contextmanager
     def content_selection_scope(snapshot: NewContentSnapshot) -> Iterator[None]:
         with seer_database.read_snapshot() as bound:
-            NewContentService(PublishedNewContentRepository(bound)).require_snapshot(
+            weekly_service(PublishedNewContentRepository(bound)).require_snapshot(
                 snapshot
             )
             bound.require_current()
@@ -439,9 +443,9 @@ def build_seer_components(  # noqa: PLR0913, PLR0915 - explicit composition boun
         detail_item: NewContentItem | None = None,
     ) -> bytes:
         with render_sessions.open() as inputs:
-            NewContentService(
-                PublishedNewContentRepository(inputs.data)
-            ).require_snapshot(snapshot)
+            weekly_service(PublishedNewContentRepository(inputs.data)).require_snapshot(
+                snapshot
+            )
             return await inputs.guard("new_content", render_new_content_menu)(
                 inputs.cache,
                 inputs.data,
@@ -671,7 +675,7 @@ def build_seer_components(  # noqa: PLR0913, PLR0915 - explicit composition boun
                 PublishedDataQueryRepository(seer_database),
                 weekly_preview_images,
                 settings.seer.season,
-                NewContentService(PublishedNewContentRepository(seer_database)),
+                weekly_service(PublishedNewContentRepository(seer_database)),
                 image_failure_reporter,
                 image_collage,
             ),
