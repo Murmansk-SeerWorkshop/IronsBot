@@ -58,6 +58,36 @@ async def test_render_coordinator_serializes_native_renders() -> None:
 
 
 @pytest.mark.asyncio
+async def test_native_timeout_retains_slot_and_shutdown_drains_worker() -> None:
+    from ironsbot.app.lifecycle import TaskOwner
+
+    owner = TaskOwner()
+    release = asyncio.Event()
+    finished = asyncio.Event()
+    calls: list[str] = []
+
+    async def renderer(*_args: Any, **_kwargs: Any) -> bytes:
+        calls.append("start")
+        await release.wait()
+        finished.set()
+        return b"image"
+
+    coordinator = RenderCoordinator(renderer, 0.05, spawn_native=owner.create_draining)
+    for stage in ("render", "queue"):
+        with pytest.raises(RenderFailureError) as error:
+            await coordinator.render("", "slow", {})
+        assert error.value.result.failure_stage == stage
+    assert calls == ["start"]
+    shutdown = asyncio.create_task(owner.cancel_all())
+    await asyncio.sleep(0)
+    assert not shutdown.done()
+    release.set()
+    await asyncio.wait_for(shutdown, 2)
+    assert finished.is_set()
+    assert not owner.tasks
+
+
+@pytest.mark.asyncio
 async def test_render_coordinator_enforces_native_timeout() -> None:
     started = asyncio.Event()
 
