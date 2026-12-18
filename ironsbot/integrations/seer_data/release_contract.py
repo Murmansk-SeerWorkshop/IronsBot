@@ -187,7 +187,8 @@ def validate_published_seerapi_release(engine: Engine) -> None:
                 )
         if connection.execute(
             text(
-                "SELECT 1 FROM pet_special_effect WHERE display_in_pet_info IS NULL "
+                "SELECT 1 FROM pet_special_effect "
+                "WHERE typeof(display_in_pet_info) != 'integer' "
                 "OR display_in_pet_info NOT IN (0, 1) LIMIT 1"
             )
         ).first():
