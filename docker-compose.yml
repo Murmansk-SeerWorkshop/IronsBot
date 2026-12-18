@@ -9,7 +9,7 @@ services:
     networks:
       - ironsbot_net
     ports:
-      - "8085:8080"
+      - "8085:${IRONSBOT_PORT:-8080}"
     volumes:
       - /mnt/user/appdata/ironsbot/config:/config
       - /mnt/user/appdata/ironsbot/data:/app/data
@@ -25,6 +25,8 @@ services:
       - .env.prod
     environment:
       APP_CONFIG_PATH: "/config/ironsbot.toml"
+      IRONSBOT_PORT: "${IRONSBOT_PORT:-8080}"
+      ONEBOT_ACCESS_TOKEN: "${ONEBOT_ACCESS_TOKEN:?use --env-file .env.prod for the NapCat stack}"
       # Optional deployment overrides. Complete QQ Official credentials always
       # force OneBot outbound silent regardless of ONEBOT_SEND_MESSAGES.
       # ONEBOT_ENABLED: "true"
@@ -46,13 +48,13 @@ services:
     mac_address: 02:42:ac:11:00:02
     ports:
       - "6099:6099"
-    env_file:
-      - .env.prod
     environment:
       NAPCAT_UID: "99"
       NAPCAT_GID: "100"
       ELECTRON_DISABLE_GPU: "true"
-      NAPCAT_REVERSE_WS_POST: "ws://ironsbot:8080/onebot/v11/ws"
+      NAPCAT_REVERSE_WS_POST: "ws://ironsbot:${IRONSBOT_PORT:-8080}/onebot/v11/ws"
+      NAPCAT_REVERSE_WS_TOKEN: "${ONEBOT_ACCESS_TOKEN:?set the shared OneBot token}"
+      NAPCAT_WEB_TOKEN:
     volumes:
       - /mnt/user/appdata/ironsbot/napcat/config:/app/napcat/config
       - /mnt/user/appdata/ironsbot/ntqq:/app/.config/QQ
