@@ -49,6 +49,8 @@ PRIVATE_EXTENSIONS_ROOT = "ironsbot_extensions"
 PRIVATE_EXTENSIONS_MANIFEST = "pyproject.toml"
 PRIVATE_EXTENSIONS_CURRENT_DIRECTORY = "current"
 RECOVERY_ENV = "_IRONSBOT_EXTENSION_RECOVERY"
+_VERIFIED = ".verified-extension"
+_PREVIOUS = ".previous-extension"
 MAX_PRIVATE_EXTENSION_ARCHIVE_BYTES = 16 * 1024 * 1024
 _DIRECTORY_MOVE_ATTEMPTS = 3
 _DIRECTORY_MOVE_RETRY_SECONDS = 0.1
@@ -83,6 +85,15 @@ class PrivateExtensionInstallResult:
     message: str = ""
     image_id: str = ""
     entry_points: tuple[str, ...] = ()
+
+
+def _verified_digest(marker: Path) -> str:
+    try:
+        require_no_symlinks(marker)
+        digest = marker.read_text(encoding="ascii")
+    except (OSError, ValueError):
+        return ""
+    return digest if re.fullmatch("[0-9a-f]{64}", digest) else ""
 
 
 def _package_digest(root: Path) -> str:
@@ -142,19 +153,21 @@ class PrivateExtensionCatalog:
         if mode == "disabled":
             return cls.unavailable("private extension registration failed")
         current = cls.unavailable("private extension package is not installed")
-        if mode != "verified":
+        if mode not in {"verified", "previous"}:
             current = cls._read_package(base / PRIVATE_EXTENSIONS_CURRENT_DIRECTORY)
             if current.entry_points:
                 return current
-        marker = base / ".verified-extension"
-        try:
-            require_no_symlinks(marker)
-            expected = marker.read_text(encoding="ascii")
-        except (OSError, ValueError):
-            return current
-        if not re.fullmatch("[0-9a-f]{64}", expected):
-            return cls.unavailable("invalid verified extension marker")
-        return cls._read_package(base / f".verified-{expected}", expected)
+        for marker in (_VERIFIED, _PREVIOUS):
+            if mode == "previous" and marker == _VERIFIED:
+                continue
+            expected = _verified_digest(base / marker)
+            if expected:
+                candidate = cls._read_package(base / f".verified-{expected}", expected)
+                if candidate.entry_points:
+                    if marker == _PREVIOUS:
+                        candidate._reason = "previous"
+                    return candidate
+        return current
 
     @classmethod
     def _read_package(cls, root: Path, expected: str = "") -> PrivateExtensionCatalog:
@@ -194,14 +207,36 @@ class PrivateExtensionCatalog:
                 _check_copy(staging, self._digest)
                 staging.rename(target)
             _check_copy(target, self._digest)
+            previous = _verified_digest(base / _VERIFIED)
+            if previous == self._digest:
+                return
+            if (
+                previous
+                and self._read_package(
+                    base / f".verified-{previous}", previous
+                ).entry_points
+            ):
+                # Save the prior registered package before publishing the new one.
+                pointer.write_text(previous, encoding="ascii")
+                pointer.replace(base / _PREVIOUS)
             pointer.write_text(self._digest, encoding="ascii")
-            pointer.replace(base / ".verified-extension")
+            pointer.replace(base / _VERIFIED)
         except (PrivateExtensionError, OSError, ValueError) as error:
             logger.warning("Cannot retain verified extension: %s", type(error).__name__)
         finally:
             shutil.rmtree(staging, ignore_errors=True)
             with suppress(OSError):
                 pointer.unlink(missing_ok=True)
+
+    @property
+    def next_recovery_mode(self) -> str:
+        if self._reason == "previous":
+            return "disabled"
+        if self._reason != "verified":
+            return "verified"
+        if self._root and _verified_digest(self._root.parent / _PREVIOUS):
+            return "previous"
+        return "disabled"
 
     @property
     def reason(self) -> str:

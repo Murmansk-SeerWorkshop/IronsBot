@@ -169,7 +169,9 @@ def test_recovery_uses_only_registered_untampered_package(
         sys.modules.pop(key, None)
 
 
-@pytest.mark.parametrize("failure", ["factory", "registration", "incompatible", "exit"])
+@pytest.mark.parametrize(
+    "failure", ["factory", "registration", "incompatible", "exit", "host_rollback"]
+)
 def test_extension_process_recovery(tmp_path: Path, failure: str) -> None:
     root = tmp_path / "data/private_extensions"
     (tmp_path / "bot.toml").write_text(
@@ -184,6 +186,8 @@ def stop(*args, **kwargs):
     assert "docker_update" in names
     stage = os.getenv("_IRONSBOT_EXTENSION_RECOVERY", "initial")
     result = "private" if "private_test" in names else "public"
+    if "new_only" in names:
+        result = "new"
     pathlib.Path("started").write_text(stage + ":" + result)
 uvicorn.run = stop
 if os.getenv("FAIL_REGISTRATION"):
@@ -191,7 +195,7 @@ if os.getenv("FAIL_REGISTRATION"):
     install = Application.install
     def reject(self, router):
         install(self, router)
-        if any(p.id == "private_test" for p in self.contributions):
+        if any(p.id == os.environ["FAIL_REGISTRATION"] for p in self.contributions):
             raise RuntimeError("incompatible")
     Application.install = reject
 """,
@@ -225,11 +229,25 @@ if os.getenv("FAIL_REGISTRATION"):
         assert result.returncode == 0, result.stderr
         assert started.read_text() == expected
 
-    if failure in {"factory", "incompatible", "exit"}:
+    if failure == "host_rollback":
+        install_private_extension_archive(_package_archive(), root)
+        run("initial:private")
+        plugin = root / "current/ironsbot_private_lineup/plugin.py"
+        plugin.write_text(plugin.read_text().replace("private_test", "new_only"))
+        run("initial:new")
+        run("initial:new")
+        env["FAIL_REGISTRATION"] = "new_only"
+        run("previous:private")
+        previous = (root / ".previous-extension").read_text(encoding="ascii")
+        old_plugin = root / f".verified-{previous}/ironsbot_private_lineup/plugin.py"
+        old_plugin.write_text("raise RuntimeError", encoding="utf-8")
+        env[private_extensions.RECOVERY_ENV] = "previous"
+        run("previous:public")
+    elif failure in {"factory", "incompatible", "exit"}:
         install_private_extension_archive(_package_archive(), root)
         run("initial:private")
         if failure == "incompatible":
-            env["FAIL_REGISTRATION"] = "1"
+            env["FAIL_REGISTRATION"] = "private_test"
         install_private_extension_archive(_package_archive(factory="missing"), root)
         if failure == "exit":
             plugin = root / "current/ironsbot_private_lineup/plugin.py"
