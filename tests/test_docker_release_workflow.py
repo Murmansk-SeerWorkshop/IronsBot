@@ -445,7 +445,7 @@ def test_missing_digest_fails_without_pulling_a_mutable_tag(tmp_path: Path) -> N
     assert not (tmp_path / "docker-calls.txt").exists()
 
 
-@pytest.mark.parametrize("scenario", ["ok", "mismatch", "advanced", "partial"])
+@pytest.mark.parametrize("scenario", ["ok", "mismatch", "advanced", "partial", "tag"])
 def test_promotion_verifies_each_registry_before_latest(
     tmp_path: Path, scenario: str
 ) -> None:
@@ -476,7 +476,11 @@ docker() {
     sha = "b" * 40
     pinned = [f"{repo}:sha-{sha}" for repo in ("ghcr", "hub")]
     latest = ["ghcr:latest", "hub:latest"]
-    mutable = ["ghcr:main", "hub:test"]
+    mutable = (
+        ["ghcr:v1.0.0", "hub:v1.0.0"]
+        if scenario == "tag"
+        else ["ghcr:main", "hub:test"]
+    )
     result = subprocess.run(
         [_bash(), "--noprofile", "--norc", script.name],
         cwd=tmp_path,
@@ -485,8 +489,10 @@ docker() {
             "GITHUB_SHA": sha,
             "CANDIDATE_ID": "tested",
             "ACTUAL": "other" if scenario == "mismatch" else "tested",
-            "GITHUB_REF": "refs/heads/main",
-            "REMOTE": "moved" if scenario == "advanced" else sha,
+            "GITHUB_REF": "refs/tags/v1.0.0"
+            if scenario == "tag"
+            else "refs/heads/main",
+            "REMOTE": "moved" if scenario in {"advanced", "tag"} else sha,
             "CASE": scenario,
             "HASH": "a" * 64,
             "GITHUB_STEP_SUMMARY": "summary",
@@ -497,12 +503,15 @@ docker() {
         check=False,
         capture_output=True,
     )
-    assert (result.returncode == 0) == (scenario == "ok")
+    assert (result.returncode == 0) == (scenario in {"ok", "tag"})
     if scenario == "partial":
         assert b"Latest promotion incomplete" in result.stdout
-    assert (tmp_path / "pushes").read_text().splitlines() == (
-        pinned + mutable + latest if scenario in {"ok", "partial"} else pinned
-    )
+    expected = pinned.copy()
+    if scenario in {"ok", "partial", "tag"}:
+        expected.extend(mutable)
+    if scenario in {"ok", "partial"}:
+        expected.extend(latest)
+    assert (tmp_path / "pushes").read_text().splitlines() == expected
 
 
 def test_release_connects_measurement_to_build_digest_and_artifact() -> None:
