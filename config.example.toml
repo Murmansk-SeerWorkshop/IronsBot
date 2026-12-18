@@ -655,13 +655,9 @@ max_pages = 5
 # comparison_start = 2026-01-01T10:00:00+08:00
 
 [bilibili.live_socket]
-# EN: List monitored UIDs for persistent WebSocket connections; poll on failure only.
-# ZH: 常驻监听填写 uids，移除试验时间和 trial_uid。健康连接不定时轮询。
+# EN: Automatically follow active live reminder subscriptions; fall back to HTTP on disconnect.
+# ZH: 自动跟随有效开播提醒订阅，断线时回退到 HTTP 检查。
 enabled = false
-uids = []
-heartbeat_seconds = 30
-# trial_uid = 3546891069426384
-# trial_start = 2026-01-01T10:00:00+08:00
 
 [bilibili.push]
 # EN: Combine eligible static images before the first send attempt.

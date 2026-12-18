@@ -9,7 +9,6 @@ import re
 import zlib
 from contextlib import aclosing
 from dataclasses import replace
-from datetime import datetime
 from functools import partial
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
@@ -20,7 +19,6 @@ import pytest
 
 from ironsbot.core.bilibili import BiliLiveSocketConfig
 from ironsbot.core.platform import ActorRef, Platform, private_conversation_for_actor
-from ironsbot.core.time import TZ_CN
 from ironsbot.integrations.http.bilibili_live_ws import (
     _HEADER,
     _frames,
@@ -70,17 +68,13 @@ def _cookies(value: str = _SYNTHETIC) -> Mock:
     return store
 
 
-def _configure(monitor: Any, now: float) -> None:
+def _configure(monitor: Any) -> None:
     monitor.service.spawn = asyncio.create_task
     monitor.service.stats = BiliHttpStats()
     monitor.service.config = monitor.service.config.model_copy(
         update={
             "live_socket": BiliLiveSocketConfig(
                 enabled=True,
-                uids=[],
-                trial_uid=UID,
-                trial_start=datetime.fromtimestamp(now, TZ_CN),
-                healthy_poll_seconds=600,
                 heartbeat_seconds=30,
                 reconnect_seconds=[1],
             ),
@@ -161,7 +155,7 @@ def test_compressed_frames() -> None:
 @pytest.mark.asyncio
 async def test_live_hint_verified_and_deduplicated(tmp_path: Path) -> None:
     monitor, clock, fetch, messenger = _monitor(tmp_path)
-    _configure(monitor, clock[0])
+    _configure(monitor)
     await monitor.tick()
     room = monitor.store.account(UID).room_id
     await monitor.handle_signal(UID, room + 1, "LIVE")
@@ -184,7 +178,7 @@ async def test_live_hint_verified_and_deduplicated(tmp_path: Path) -> None:
     await monitor.tick(shared_due=True)
     fetch.assert_not_awaited()
     clock[0] += 86400
-    assert not eligible_rooms(monitor)
+    assert eligible_rooms(monitor) == {UID: room}
     await monitor.tick(shared_due=True)
     fetch.assert_awaited_once()
     assert len(messenger.calls) == 1
@@ -193,7 +187,7 @@ async def test_live_hint_verified_and_deduplicated(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_reconnect_online_and_cancel(tmp_path: Path) -> None:
     monitor, clock, fetch, messenger = _monitor(tmp_path)
-    _configure(monitor, clock[0])
+    _configure(monitor)
     fetch.return_value[UID] = replace(
         fetch.return_value[UID], live=True, live_time=int(clock[0])
     )
@@ -233,7 +227,7 @@ async def test_reconnect_online_and_cancel(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_event_ahead_of_http_rechecks_once(tmp_path: Path) -> None:
     monitor, clock, fetch, messenger = _monitor(tmp_path)
-    _configure(monitor, clock[0])
+    _configure(monitor)
     await monitor.tick()
     room = monitor.store.account(UID).room_id
     monitor.socket_rooms[UID] = room
@@ -341,7 +335,7 @@ async def test_risk_cooldown_without_connection() -> None:
 @pytest.mark.asyncio
 async def test_restart_does_not_replay_persisted_offline(tmp_path: Path) -> None:
     monitor, clock, fetch, messenger = _monitor(tmp_path)
-    _configure(monitor, clock[0])
+    _configure(monitor)
     await monitor.tick()
     clock[0] += 100
     fetch.return_value[UID] = replace(
@@ -386,7 +380,7 @@ async def test_expired_login_retains_http_without_leaking_identity(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     monitor, clock, fetch, messenger = _monitor(tmp_path)
-    _configure(monitor, clock[0])
+    _configure(monitor)
     await monitor.tick()
     check = asyncio.Event()
 
@@ -463,7 +457,7 @@ async def test_trace_ws_delivery_and_duplicate(
 ) -> None:
     caplog.set_level(logging.INFO)
     monitor, clock, fetch, messenger = _monitor(tmp_path)
-    _configure(monitor, clock[0])
+    _configure(monitor)
     await monitor.tick()
     if outcome == "failure":
         messenger.failed.update(monitor.service.targets.live_targets(UID))
@@ -486,34 +480,32 @@ async def test_trace_ws_delivery_and_duplicate(
 
 
 @pytest.mark.asyncio
-async def test_trial_observes_without_delivery_targets(tmp_path: Path) -> None:
+async def test_muted_until_live_subscription_enabled(tmp_path: Path) -> None:
     monitor, clock, fetch, messenger = _monitor(tmp_path)
-    _configure(monitor, clock[0] + 1)
+    _configure(monitor)
     targets = monitor.service.targets
-    for target in targets.live_targets(UID):
-        targets.preferences.set_category_muted(
-            target, UID, LIVE_REMINDER_PREFERENCE, muted=True
-        )
+    target = targets.live_targets(UID)[0]
+    targets.preferences.set_category_muted(
+        target, UID, LIVE_REMINDER_PREFERENCE, muted=True
+    )
     await monitor.tick()
     fetch.assert_not_awaited()
-    clock[0] += 1
-    await monitor.tick()
-    room = eligible_rooms(monitor, observe_trial=True)[UID]
     assert not eligible_rooms(monitor)
-    await monitor.handle_signal(UID, room, "LIVE")
+    targets.preferences.set_category_muted(
+        target, UID, LIVE_REMINDER_PREFERENCE, muted=False
+    )
+    clock[0] += 60
+    await monitor.tick()
     fetch.assert_awaited_once_with([UID])
+    assert eligible_rooms(monitor) == {UID: 700002}
     assert not messenger.calls
-    clock[0] += 86400
-    assert not eligible_rooms(monitor, observe_trial=True)
 
 
 @pytest.mark.asyncio
-async def test_trial_window_and_unsubscribe_during_verification(tmp_path: Path) -> None:
+async def test_unsubscribe_during_verification(tmp_path: Path) -> None:
     monitor, clock, fetch, messenger = _monitor(tmp_path)
-    _configure(monitor, clock[0] + 1)
+    _configure(monitor)
     await monitor.tick()
-    assert not eligible_rooms(monitor)
-    clock[0] += 1
     room = eligible_rooms(monitor)[UID]
     targets = monitor.service.targets
     target = targets.live_targets(UID)[0]
@@ -534,11 +526,8 @@ async def test_trial_window_and_unsubscribe_during_verification(tmp_path: Path) 
     targets.preferences.set_category_muted(
         target, UID, LIVE_REMINDER_PREFERENCE, muted=False
     )
-    clock[0] += 86399
+    clock[0] += 86400
     assert eligible_rooms(monitor) == {UID: room}
-    clock[0] += 1
-    assert not eligible_rooms(monitor)
-    await monitor.handle_signal(UID, room, "LIVE")
     fetch.assert_awaited_once_with([UID])
 
 
@@ -548,7 +537,7 @@ async def test_one_private_target_two_accounts(
     tmp_path: Path, platform: Platform
 ) -> None:
     monitor, clock, fetch, _ = _monitor(tmp_path)
-    _configure(monitor, clock[0])
+    _configure(monitor)
     targets = monitor.service.targets
     actor = ActorRef(platform, "test", account_id="bot")
     target = private_conversation_for_actor(actor)
@@ -577,10 +566,6 @@ async def test_one_private_target_two_accounts(
     )
     await monitor.tick()
     fetch.assert_awaited_once_with([UID, other])
-    assert eligible_rooms(monitor) == {UID: 700002}
-    monitor.service.config = monitor.service.config.model_copy(
-        update={"live_socket": BiliLiveSocketConfig(enabled=True, uids=[UID, other])}
-    )
     assert eligible_rooms(monitor) == {UID: 700002, other: 700003}
     monitor.ingest(_preview())
     monitor.socket_rooms[UID] = 700002

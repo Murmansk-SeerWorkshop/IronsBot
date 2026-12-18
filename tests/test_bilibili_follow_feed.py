@@ -279,15 +279,7 @@ def test_bili_options_validate_defaults_overrides_and_trial_boundary() -> None:
         {"edits": {"uids": {"42": {"limit": 0}}}},
         {"detail_backoff": {"cooldown_seconds": [60]}},
         {"detail_backoff": {"identity_distinct_limit": False}},
-        {"live_socket": {"enabled": True}},
-        {"live_socket": {"trial_uid": 12, "trial_start": "2026-12-11T10:00:00"}},
-        {
-            "live_socket": {
-                "uids": [12],
-                "trial_uid": 12,
-                "trial_start": "2026-12-11T10:00:00Z",
-            }
-        },
+        {"live_socket": {"reconnect_seconds": []}},
         {"follow_feed": {"comparison_start": "2026-12-11T10:00:00Z", "enabled": True}},
     ):
         with pytest.raises(ValidationError):

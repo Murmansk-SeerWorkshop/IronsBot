@@ -353,13 +353,30 @@ def test_unsafe_or_invalid_templates_fail_before_use(
         "bilibili.edits.limit_per_uid = 0",
         "bilibili.edits.uids = {abc={}}",
         "bilibili.detail_backoff.cooldown_seconds = []",
-        "bilibili.live_socket.trial_uid = 123",
-        "bilibili.live_socket.enabled = true",
+        "bilibili.live_socket.heartbeat_seconds = 0",
     ],
 )
 def test_bad_overrides_are_not_replaced(tmp_path: Path, text: str) -> None:
     with pytest.raises(ValidationError):
         _load(tmp_path, text)
+
+
+def test_retired_live_socket_keys_warn_without_enabling_monitoring(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    settings = _load(
+        tmp_path,
+        """[bilibili.live_socket]
+enabled = false
+uids = []
+healthy_poll_seconds = 300
+trial_uid = 123456
+trial_start = 2026-01-01T10:00:00+08:00
+""",
+    )
+    assert not settings.bilibili.live_socket.enabled
+    for key in ("uids", "healthy_poll_seconds", "trial_uid", "trial_start"):
+        assert f"bilibili.live_socket.{key}" in caplog.text
 
 
 def test_packaged_defaults_are_standalone_and_contain_no_deployment_targets() -> None:
