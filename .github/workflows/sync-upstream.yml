@@ -58,7 +58,7 @@ jobs:
                     echo
                     echo "### Changed files"
                     echo
-                    git diff --name-status HEAD..upstream/main
+                    git diff --name-status HEAD...upstream/main
                     echo
                     echo "### Intake policy"
                     echo
