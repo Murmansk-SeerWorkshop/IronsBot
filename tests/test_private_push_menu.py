@@ -106,7 +106,18 @@ def test_private_td_time_and_preferences_follow_selected_bot(tmp_path: Path) -> 
     store.unsubscribe(local, "removed", "text_push")
     store.set_time_preference(local, "daily", CRON_TIME_PREFERENCE, "13:00")
     store.set_time_preference(local, "removed", CRON_TIME_PREFERENCE, "14:00")
+    previous = next(
+        item for item in messaging.push_time_options(local) if item.key == "daily"
+    )
     routes.preferred_accounts[actor.id] = "public-app"
+    for value in ("15:00", None):
+        reply = messaging.update_push_time(
+            conversation=local, option=previous, value=value
+        )
+        assert "重新打开" in reply
+        assert (
+            store.get_time_preference(source, "daily", CRON_TIME_PREFERENCE) == "13:00"
+        )
     assert messaging.subscription_options(local) == []
     assert next(
         item
