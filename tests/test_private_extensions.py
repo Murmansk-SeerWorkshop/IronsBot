@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import io
+import os
+import subprocess
 import sys
 import tarfile
 from pathlib import Path
@@ -130,6 +132,115 @@ def test_invalid_new_archive_preserves_last_valid_package(tmp_path: Path) -> Non
     assert tuple(entry.value for entry in catalog.entry_points) == (
         "ironsbot_private_lineup.plugin:plugin_contribution",
     )
+
+
+def test_recovery_uses_only_registered_untampered_package(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = PrivateExtensionsConfig(enabled=True, data_path=str(tmp_path))
+    monkeypatch.delenv(private_extensions.RECOVERY_ENV, raising=False)
+    install_private_extension_archive(
+        _package_archive(module="ironsbot_private_good.plugin"), tmp_path
+    )
+    catalog = PrivateExtensionCatalog.from_config(config)
+    assert catalog.contributions(_services())[0].id == "private_test"
+    catalog.remember_verified()
+    for name in ("broken", "bad"):
+        install_private_extension_archive(
+            _package_archive(
+                module=f"ironsbot_private_{name}.plugin", factory="missing"
+            ),
+            tmp_path,
+        )
+    monkeypatch.setenv(private_extensions.RECOVERY_ENV, "verified")
+    recovered = PrivateExtensionCatalog.from_config(config)
+    assert recovered.entry_points[0].module == "ironsbot_private_good.plugin"
+    monkeypatch.setenv(private_extensions.RECOVERY_ENV, "disabled")
+    assert not PrivateExtensionCatalog.from_config(config).entry_points
+    monkeypatch.setenv(private_extensions.RECOVERY_ENV, "verified")
+    package = next(tmp_path.glob(".verified-*/ironsbot_private_good"))
+    cache = package / "__pycache__"
+    cache.mkdir()
+    assert not PrivateExtensionCatalog.from_config(config).entry_points
+    cache.rmdir()
+    (package / "plugin.py").write_text("raise RuntimeError", encoding="utf-8")
+    assert not PrivateExtensionCatalog.from_config(config).entry_points
+    for key in ("ironsbot_private_good.plugin", "ironsbot_private_good"):
+        sys.modules.pop(key, None)
+
+
+@pytest.mark.parametrize("failure", ["factory", "registration", "incompatible", "exit"])
+def test_extension_process_recovery(tmp_path: Path, failure: str) -> None:
+    root = tmp_path / "data/private_extensions"
+    (tmp_path / "bot.toml").write_text(
+        '[bot]\nenvironment="test"\n[operations.private_extensions]\nenabled=true\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "sitecustomize.py").write_text(
+        """import os, pathlib, sys, uvicorn
+def stop(*args, **kwargs):
+    state = sys.modules["__main__"].application
+    names = {plugin.id for plugin in state.contributions}
+    assert "docker_update" in names
+    stage = os.getenv("_IRONSBOT_EXTENSION_RECOVERY", "initial")
+    result = "private" if "private_test" in names else "public"
+    pathlib.Path("started").write_text(stage + ":" + result)
+uvicorn.run = stop
+if os.getenv("FAIL_REGISTRATION"):
+    from ironsbot.app.application import Application
+    install = Application.install
+    def reject(self, router):
+        install(self, router)
+        if any(p.id == "private_test" for p in self.contributions):
+            raise RuntimeError("incompatible")
+    Application.install = reject
+""",
+        encoding="utf-8",
+    )
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(
+            ("APP_SECRET_", "ONEBOT_", "QQ_OFFICIAL_", "_IRONSBOT_", "AI_KEY")
+        )
+    }
+    env.update(
+        APP_CONFIG_PATH="bot.toml",
+        PYTHONPATH=os.pathsep.join(
+            (str(tmp_path), str(Path(__file__).resolve().parents[1]))
+        ),
+    )
+
+    def run(expected: str) -> None:
+        started = tmp_path / "started"
+        started.unlink(missing_ok=True)
+        result = subprocess.run(
+            [sys.executable, "-m", "ironsbot"],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        assert started.read_text() == expected
+
+    if failure in {"factory", "incompatible", "exit"}:
+        install_private_extension_archive(_package_archive(), root)
+        run("initial:private")
+        if failure == "incompatible":
+            env["FAIL_REGISTRATION"] = "1"
+        install_private_extension_archive(_package_archive(factory="missing"), root)
+        if failure == "exit":
+            plugin = root / "current/ironsbot_private_lineup/plugin.py"
+            plugin.write_text("raise SystemExit(3)", encoding="utf-8")
+        run("disabled:public" if failure == "incompatible" else "verified:private")
+    else:
+        install_private_extension_archive(_package_archive(), root)
+        plugin = root / "current/ironsbot_private_lineup/plugin.py"
+        plugin.write_text(plugin.read_text().replace("private_test", "docker_update"))
+        run("verified:public")
+        assert not (root / ".verified-extension").exists()
 
 
 def test_valid_new_archive_replaces_the_current_package(tmp_path: Path) -> None:

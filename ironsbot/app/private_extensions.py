@@ -3,13 +3,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import os
 import re
 import shutil
 import sys
 import tarfile
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from importlib import import_module
 from importlib.metadata import EntryPoint
@@ -27,6 +29,7 @@ from ironsbot.app.extension_tool_install import (
     installation_lock,
 )
 from ironsbot.core.plugin_install import PluginContribution
+from ironsbot.extensions.tool_runtime import require_no_symlinks
 from ironsbot.services.operations.docker_models import (
     DockerImageArchiveRequest,
     DockerRegistryCredentials,
@@ -45,6 +48,7 @@ if TYPE_CHECKING:
 PRIVATE_EXTENSIONS_ROOT = "ironsbot_extensions"
 PRIVATE_EXTENSIONS_MANIFEST = "pyproject.toml"
 PRIVATE_EXTENSIONS_CURRENT_DIRECTORY = "current"
+RECOVERY_ENV = "_IRONSBOT_EXTENSION_RECOVERY"
 MAX_PRIVATE_EXTENSION_ARCHIVE_BYTES = 16 * 1024 * 1024
 _DIRECTORY_MOVE_ATTEMPTS = 3
 _DIRECTORY_MOVE_RETRY_SECONDS = 0.1
@@ -81,6 +85,34 @@ class PrivateExtensionInstallResult:
     entry_points: tuple[str, ...] = ()
 
 
+def _package_digest(root: Path) -> str:
+    require_no_symlinks(root)
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*")):
+        require_no_symlinks(path)
+        relative = path.relative_to(root)
+        if (
+            "__pycache__" in relative.parts
+            and root.name != PRIVATE_EXTENSIONS_CURRENT_DIRECTORY
+        ):
+            msg = "unexpected cached bytecode in verified extension"
+            raise PrivateExtensionError(msg)
+        if "__pycache__" in relative.parts or path.is_dir():
+            continue
+        if not path.is_file():
+            msg = "unexpected private package entry"
+            raise PrivateExtensionError(msg)
+        digest.update(relative.as_posix().encode() + b"\0")
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def _check_copy(root: Path, expected: str) -> None:
+    if _package_digest(root) != expected:
+        msg = "private extension rollback copy is invalid"
+        raise PrivateExtensionError(msg)
+
+
 class PrivateExtensionCatalog:
     """Validated private manifest plus its temporary import root."""
 
@@ -90,10 +122,12 @@ class PrivateExtensionCatalog:
         manifest: PrivateExtensionManifest | None = None,
         *,
         reason: str = "",
+        digest: str = "",
     ) -> None:
         self._root = root
         self._manifest = manifest
         self._reason = reason
+        self._digest = digest
 
     @classmethod
     def unavailable(cls, reason: str) -> PrivateExtensionCatalog:
@@ -103,15 +137,71 @@ class PrivateExtensionCatalog:
     def from_config(cls, config: PrivateExtensionsConfig) -> PrivateExtensionCatalog:
         if not config.enabled:
             return cls.unavailable("private extensions are disabled")
-        root = Path(config.data_path) / PRIVATE_EXTENSIONS_CURRENT_DIRECTORY
+        base = Path(config.data_path)
+        mode = os.environ.get(RECOVERY_ENV, "")
+        if mode == "disabled":
+            return cls.unavailable("private extension registration failed")
+        current = cls.unavailable("private extension package is not installed")
+        if mode != "verified":
+            current = cls._read_package(base / PRIVATE_EXTENSIONS_CURRENT_DIRECTORY)
+            if current.entry_points:
+                return current
+        marker = base / ".verified-extension"
         try:
+            require_no_symlinks(marker)
+            expected = marker.read_text(encoding="ascii")
+        except (OSError, ValueError):
+            return current
+        if not re.fullmatch("[0-9a-f]{64}", expected):
+            return cls.unavailable("invalid verified extension marker")
+        return cls._read_package(base / f".verified-{expected}", expected)
+
+    @classmethod
+    def _read_package(cls, root: Path, expected: str = "") -> PrivateExtensionCatalog:
+        try:
+            digest = _package_digest(root)
+            if expected and digest != expected:
+                return cls.unavailable("verified extension changed")
             manifest = _load_manifest(root)
         except FileNotFoundError:
             return cls.unavailable("private extension package is not installed")
-        except PrivateExtensionError as error:
+        except (PrivateExtensionError, OSError, ValueError) as error:
             logger.warning("private extension package is invalid: %s", error)
             return cls.unavailable("private extension package is invalid")
-        return cls(root, manifest)
+        return cls(root, manifest, digest=digest, reason="verified" if expected else "")
+
+    def remember_verified(self) -> None:
+        """Only publish a rollback pointer after host registration succeeded."""
+        root = self._root
+        if (
+            not root
+            or not self._digest
+            or root.name != PRIVATE_EXTENSIONS_CURRENT_DIRECTORY
+        ):
+            return
+        base = root.parent
+        target = base / f".verified-{self._digest}"
+        staging = base / f".verify-{uuid4().hex}"
+        pointer = base / f".pointer-{uuid4().hex}"
+        try:
+            if not target.exists():
+                shutil.copytree(
+                    root,
+                    staging,
+                    symlinks=True,
+                    ignore=shutil.ignore_patterns("__pycache__"),
+                )
+                _check_copy(staging, self._digest)
+                staging.rename(target)
+            _check_copy(target, self._digest)
+            pointer.write_text(self._digest, encoding="ascii")
+            pointer.replace(base / ".verified-extension")
+        except (PrivateExtensionError, OSError, ValueError) as error:
+            logger.warning("Cannot retain verified extension: %s", type(error).__name__)
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+            with suppress(OSError):
+                pointer.unlink(missing_ok=True)
 
     @property
     def reason(self) -> str:
@@ -166,12 +256,19 @@ class PrivateExtensionCatalog:
             yield
             return
         root_text = str(self._root.resolve())
+        previous = sys.dont_write_bytecode
+        old_prefix = sys.pycache_prefix
+        # Never load cached code instead of the source covered by the digest.
+        sys.pycache_prefix = str(self._root.parent / f".no-cache-{uuid4().hex}")
+        sys.dont_write_bytecode = True
         inserted = root_text not in sys.path
         if inserted:
             sys.path.insert(0, root_text)
         try:
             yield
         finally:
+            sys.dont_write_bytecode = previous
+            sys.pycache_prefix = old_prefix
             if inserted:
                 sys.path.remove(root_text)
 
