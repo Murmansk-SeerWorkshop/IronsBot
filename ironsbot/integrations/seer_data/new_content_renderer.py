@@ -52,6 +52,7 @@ from .new_content_snapshot import (
     NewContentAssetRequest,
     NewContentPreparedItem,
     NewContentSnapshotBuilder,
+    pet_head_resource_id,
 )
 
 if TYPE_CHECKING:
@@ -244,7 +245,7 @@ def _cache_key(  # noqa: PLR0913
     auto_expand_max_items: int,
 ) -> str:
     return render_request_cache_key(
-        "new_content_revision_v8_skill_cards",
+        "new_content_revision_v9_pool_resources",
         (
             snapshot,
             display_categories,
@@ -376,13 +377,17 @@ async def _pool_change_images(
     images: SeerImageSource,
     items: tuple[NewContentItem, ...],
 ) -> dict[tuple[NewContentCategory, int], str | None]:
-    results = await asyncio.gather(
-        *(_pool_change_image(images, item) for item in items)
-    )
-    return {
-        (item.category, item.entity_id): image
-        for item, image in zip(items, results, strict=True)
-    }
+    resources: dict[tuple[NewContentCategory, int], int] = {}
+    for item in items:
+        try:
+            resource = pet_head_resource_id(item)
+        except (TypeError, ValueError):
+            resource = 0
+        resources[item.category, item.entity_id] = resource
+    unique = dict.fromkeys(key for key in resources.values() if key > 0)
+    results = await asyncio.gather(*(_pool_change_image(images, key) for key in unique))
+    loaded = dict(zip(unique, results, strict=True))
+    return {key: loaded.get(resource) for key, resource in resources.items()}
 
 
 async def _pool_change_previews(
@@ -417,11 +422,11 @@ async def _pool_change_previews(
 
 async def _pool_change_image(
     images: SeerImageSource,
-    item: NewContentItem,
+    resource_id: int,
 ) -> str | None:
     try:
         return _fitted_image(
-            await images.fetch("pet_head", str(item.entity_id), fallback=False),
+            await images.fetch("pet_head", str(resource_id), fallback=False),
             (42, 42),
         )
     except (ImageSourceError, RuntimeError, TypeError, ValueError, OSError):

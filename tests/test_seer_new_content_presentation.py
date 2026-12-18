@@ -204,7 +204,10 @@ def test_master_pool_matrix_without_changes_is_empty() -> None:
 def test_master_pool_template_renders_cost_matrix() -> None:
     preview = present_pool_changes(
         "peak_master_pool",
-        (_pool_item("peak_master_pool", 1, 35, 6),),
+        (
+            _pool_item("peak_master_pool", 1, 35, 6),
+            replace(_pool_item("peak_master_pool", 2, 35, 6), name="<精灵>"),
+        ),
         {("peak_master_pool", 1): "data:image/png;base64,test-head"},
     )
     document = present_new_content_menu(
@@ -223,6 +226,7 @@ def test_master_pool_template_renders_cost_matrix() -> None:
     assert "从35 点" in html
     assert "到6 点" in html
     assert "data:image/png;base64,test-head" in html
+    assert '<span class="pool-avatar-missing">&lt;精灵&gt;</span>' in html
 
 
 def test_new_content_template_renders_pool_change_previews() -> None:
