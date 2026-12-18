@@ -19,6 +19,43 @@ from ironsbot.integrations.db_sync.runner import (
 from ironsbot.integrations.seer_data.database import SeerDatabase
 
 
+@pytest.mark.parametrize("failure", ["prepare", "replace", "finalize"])
+def test_cache_handoff_survives_interrupted_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    path = tmp_path / "cache.sqlite"
+    path.write_bytes(b"old")
+    old = hashlib.sha256(b"old").hexdigest()
+    new = hashlib.sha256(b"new").hexdigest()
+    runner._mark_cache(str(path), old)
+    write = runner._write_bytes_atomic
+
+    def interrupt(target: str, content: bytes) -> None:
+        stage = (
+            "replace"
+            if target == str(path)
+            else ("prepare" if old.encode() in content else "finalize")
+        )
+        if stage == failure:
+            raise OSError(stage)
+        write(target, content)
+
+    monkeypatch.setattr(runner, "_write_bytes_atomic", interrupt)
+    if failure == "finalize":
+        runner._publish_cache(str(path), b"new", old, new)
+        assert path.read_bytes() == b"new"
+    else:
+        with pytest.raises(OSError, match=failure):
+            runner._publish_cache(str(path), b"new", old, new)
+        assert path.read_bytes() == b"old"
+    assert runner._trusted_cache(str(path))
+    monkeypatch.setattr(runner, "_write_bytes_atomic", write)
+    runner._publish_cache(str(path), b"new", runner._fingerprint_file(path), new)
+    assert runner._cache_digests(str(path)) == [new]
+    path.write_bytes(b"tampered")
+    assert not runner._trusted_cache(str(path))
+
+
 @pytest.mark.asyncio
 async def test_official_feed_cache_failures_and_recovery(  # noqa: PLR0915
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
