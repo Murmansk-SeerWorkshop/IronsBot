@@ -1507,6 +1507,8 @@ expanded_categories = [
 # EN: Maximum additions shown for each root-menu preview; 0 disables previews.
 # ZH: 每个根菜单分类最多预览的新增项目数；设为 0 关闭预览。
 auto_expand_max_items = 5
+# 周更群星牌按普通与觉醒合并编号，预览按组计数。关闭后按卡牌 ID 单独排列，不影响日常搜索。
+group_awakened_cards = true
 
 [seer.season]
 # Default: "群星牌赛季"

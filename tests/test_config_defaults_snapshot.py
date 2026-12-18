@@ -35,6 +35,7 @@ def test_empty_user_file_inherits_pre_migration_defaults(tmp_path: Path) -> None
     expected = json.loads(fixture.read_text(encoding="utf-8"))
     # Intentional changes to previously shipped defaults, plus new fields only.
     expected["seer"]["render"]["asset_fetch_max_concurrent"] = 8
+    expected["seer"]["new_content"]["group_awakened_cards"] = True
     bili = expected["bilibili"]
     bili["polling"]["boost_windows"][0]["offset_seconds"] = [5, 20, 60]
     bili["detail_backoff"] = {
