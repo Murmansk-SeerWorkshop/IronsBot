@@ -41,7 +41,10 @@ from ironsbot.services.bilibili.delivery_preparation import (
     preparation_failure,
     prepare_frozen_text,
 )
-from ironsbot.services.bilibili.delivery_rounds import DynamicRetryPlan
+from ironsbot.services.bilibili.delivery_rounds import (
+    DynamicRetryPlan,
+    capture_failures,
+)
 from ironsbot.services.bilibili.edit_delivery import (
     prepare_edit_media,
     prepare_edit_text,
@@ -80,7 +83,6 @@ if TYPE_CHECKING:
     from ironsbot.services.messaging.admin_notice import AdminNoticeService
     from ironsbot.services.messaging.image_collage import ImageCollageService
     from ironsbot.services.messaging.proactive_delivery import (
-        ProactiveDeliverySummary,
         ProactiveMessageDelivery,
     )
     from ironsbot.services.messaging.subscriptions import PushSubscriptionRepository
@@ -700,7 +702,9 @@ class BilibiliDynamicOutboundSender:
             include_promotions=True,
             max_attempts=1,
         )
-        self._capture_failures(summary, failures, stage="link", dynamic_id=dynamic_id)
+        capture_failures(
+            self.ledger, summary, failures, stage="link", dynamic_id=dynamic_id
+        )
 
     async def _send_content(
         self,
@@ -718,50 +722,9 @@ class BilibiliDynamicOutboundSender:
             interval_seconds=DYNAMIC_PUSH_INTERVAL_SECONDS,
             max_attempts=1,
         )
-        self._capture_failures(summary, failures, stage=stage, dynamic_id=dynamic_id)
-
-    def _capture_failures(
-        self,
-        summary: ProactiveDeliverySummary,
-        failures: dict[FailureKey, SendResult],
-        *,
-        stage: str,
-        dynamic_id: str,
-    ) -> None:
-        failed = set(summary.failed)
-        recorded: set[ConversationRef] = set()
-        for conversation, result in summary.results:
-            recorded.add(conversation)
-            if (
-                self.ledger is not None
-                and result.failure_kind is DeliveryFailureKind.TRANSPORT_UNAVAILABLE
-            ):
-                self.ledger.defer_stage(dynamic_id, conversation, stage, result)
-            if result.failure_kind is DeliveryFailureKind.TRANSPORT_UNAVAILABLE:
-                failures[(conversation, stage)] = result
-            if result.delivered:
-                failures.pop((conversation, stage), None)
-            if (
-                conversation in failed
-                and not result.delivered
-                and result.attempted
-                and result.failure_kind is not DeliveryFailureKind.TRANSPORT_UNAVAILABLE
-            ):
-                previous = failures.get((conversation, stage))
-                failures[(conversation, stage)] = (
-                    replace(
-                        result,
-                        attempt_count=(previous.attempt_count if previous else 0) + 1,
-                    )
-                    if self.ledger is None
-                    else result
-                )
-        for conversation in failed - recorded:
-            failures[(conversation, stage)] = SendResult(
-                delivered=False,
-                error_code="delivery_failed",
-                failure_kind=DeliveryFailureKind.PERMANENT,
-            )
+        capture_failures(
+            self.ledger, summary, failures, stage=stage, dynamic_id=dynamic_id
+        )
 
     async def _notify_content_delivery_failure(
         self,
