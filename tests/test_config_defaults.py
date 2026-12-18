@@ -226,6 +226,18 @@ messages = ["test"]
     assert action.intent.startswith("Judge whether the message means")
 
 
+def test_empty_unraid_switches_defer_to_toml(tmp_path: Path) -> None:
+    settings = _load(
+        tmp_path,
+        "[bot.onebot]\nenabled = true\nsend_messages = false\n",
+        ONEBOT_ENABLED="",
+        ONEBOT_SEND_MESSAGES="  ",
+        ONEBOT_IDENTITY_VERIFICATION="",
+    )
+    assert settings.bot.onebot.enabled
+    assert not settings.bot.onebot.send_messages
+
+
 def test_environment_wins_without_synthesizing_account_policy(tmp_path: Path) -> None:
     settings = _load(
         tmp_path,
