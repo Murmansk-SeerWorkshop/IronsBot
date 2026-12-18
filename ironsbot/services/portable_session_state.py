@@ -197,6 +197,18 @@ class PortableSessionState:
         ]
         return len(matches) == 1 and matches[0] is pending
 
+    def delivery_pending(self, context: MessageInputContext, delivery_key: str) -> bool:
+        conversation = self._key(context)[1:]
+        now = self._now()
+        return any(
+            key[1:] == conversation
+            and isinstance(item, _PendingSelection)
+            and item.delivery_key == delivery_key
+            and item.on_delivered is not None
+            and item.expires_at > now
+            for key, item in self._pending.items()
+        )
+
     def discard_prompt(self, context: MessageInputContext, prompt_id: str) -> None:
         pending = self._pending.get(self._key(context))
         if isinstance(pending, _PendingSelection) and pending.session.id == prompt_id:

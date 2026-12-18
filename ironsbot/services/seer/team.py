@@ -204,8 +204,6 @@ class SeerTeamQueryService:
             if subscription_prompt is None:
                 subscription_prompt = self._subscription_prompt(actor, team_info)
 
-        if subscription_prompt is not None:
-            messages.append(subscription_prompt.text)
         reply = "\n\n".join(messages)
         if has_successful_reply and self._external_references is not None:
             reply = self._external_references.append(

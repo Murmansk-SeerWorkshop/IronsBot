@@ -33,6 +33,7 @@ from ironsbot.integrations.qq_official.message_rendering import (
     render_qq_official_outbound_message,
 )
 from ironsbot.integrations.storage.team_resources import TeamResourceSubscriptionStore
+from ironsbot.services.command_delivery import CommandReplyDelivery
 from ironsbot.services.operations.request_feedback import acknowledged_request_scope
 from ironsbot.services.portable_messaging_commands import build_portable_text_operation
 from ironsbot.services.portable_query_sessions import PortableQuerySessions
@@ -159,23 +160,39 @@ async def test_team_confirmation_has_independent_owner_and_single_commit(
     sessions = PortableQuerySessions()
     menu = subscription_confirmation(
         service,
-        OutboundMessage.from_text(suggestion.text),
+        OutboundMessage.from_text("战队详情"),
         context,
         sessions,
         suggestion,
     )
     assert not store.has_prompted_conversation(context.message.conversation)
+    other_actor = replace(context.message.actor, id="710009")
+    other = replace(context, message=replace(context.message, actor=other_actor))
+    details = OutboundMessage.from_text("战队详情")
+    assert (
+        subscription_confirmation(
+            service, details, other, sessions, replace(suggestion, actor=other_actor)
+        )
+        == details
+    )
     sessions.record_delivery(
         context, menu, SendResult(delivered=False, error_code="test")
     )
     assert not store.has_prompted_conversation(context.message.conversation)
     retry = subscription_confirmation(
         service,
-        OutboundMessage.from_text(suggestion.text),
+        OutboundMessage.from_text("战队详情"),
         context,
         sessions,
         suggestion,
     )
+    with pytest.raises(asyncio.CancelledError):
+        await CommandReplyDelivery(sessions, Mock()).deliver(
+            context, PortableReply(retry), AsyncMock(side_effect=asyncio.CancelledError)
+        )
+    assert not store.has_prompted_conversation(context.message.conversation)
+    retry = subscription_confirmation(service, details, context, sessions, suggestion)
+    assert retry.prompt is not None
     delivered = SendResult(delivered=True, message_id="123")
     sessions.record_delivery(context, menu, delivered)
     assert not store.has_prompted_conversation(context.message.conversation)
@@ -236,7 +253,7 @@ async def test_team_confirmation_rechecks_permission_and_timeout(
     clock = [0.0]
     sessions = PortableQuerySessions(ttl_seconds=10, now=lambda: clock[0])
     menu = subscription_confirmation(
-        service, OutboundMessage.from_text(text.text), context, sessions, text
+        service, OutboundMessage.from_text("战队详情"), context, sessions, text
     )
     sessions.record_delivery(
         context, menu, SendResult(delivered=True, message_id="123")
@@ -282,7 +299,7 @@ async def test_team_confirmation_preserves_a_subscription_added_while_waiting(
     sessions = PortableQuerySessions()
     menu = subscription_confirmation(
         service,
-        OutboundMessage.from_text(suggestion.text),
+        OutboundMessage.from_text("战队详情"),
         context,
         sessions,
         suggestion,

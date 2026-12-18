@@ -20,6 +20,9 @@ if TYPE_CHECKING:
     )
 
 
+_DELIVERY_KEY = "team-resource-subscription"
+
+
 def subscription_confirmation(
     service: TeamResourceService,
     message: OutboundMessage,
@@ -29,7 +32,8 @@ def subscription_confirmation(
 ) -> OutboundMessage:
     text = "".join(part.text for part in message.parts if isinstance(part, TextPart))
     if (
-        offer.actor != context.message.actor
+        sessions.delivery_pending(context, _DELIVERY_KEY)
+        or offer.actor != context.message.actor
         or offer.conversation != context.message.conversation
     ):
         return message
@@ -82,8 +86,11 @@ def subscription_confirmation(
             text_inputs=(frozenset({"是", "y"}), frozenset({"否", "n"})),
             select=select,
             access=allowed,
+            delivery_key=_DELIVERY_KEY,
             on_delivered=delivered,
-            prompt=OutboundMessage.from_text(text + "\n0.【取消】"),
+            prompt=OutboundMessage.from_text(
+                text + "\n\n" + offer.text + "\n0.【取消】"
+            ),
             exit_message="已取消战队订阅确认。",
             exit_label="取消",
         ),

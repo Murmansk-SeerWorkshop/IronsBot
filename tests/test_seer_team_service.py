@@ -27,6 +27,7 @@ from ironsbot.services.seer.team import (
     SeerTeamQueryService,
     TeamBossActivityStatus,
     TeamQueryActor,
+    TeamQueryReply,
     format_team_info,
 )
 from ironsbot.services.seer.team_commands import build_team_query_operation
@@ -314,14 +315,13 @@ async def test_team_service_rejects_more_than_three_ids_without_querying() -> No
 async def test_team_service_adds_subscription_prompt_for_group_manager() -> None:
     service, _headless, resource = _service()
 
-    message = (
-        await service.query(
-            (TEAM_ID,),
-            TeamQueryActor(actor=_actor(), conversation=_group(), can_manage=True),
-        )
-    ).text
-
-    assert message.endswith("订阅提示")
+    result = await service.query(
+        (TEAM_ID,),
+        TeamQueryActor(actor=_actor(), conversation=_group(), can_manage=True),
+    )
+    assert "订阅提示" not in result.text
+    assert isinstance(result, TeamQueryReply)
+    assert result.offer is not None and result.offer.text == "订阅提示"
     assert resource.offered
 
 
@@ -333,16 +333,16 @@ async def test_team_disconnect_preserves_successful_results(
     service, headless, _ = _service()
     query = AsyncMock(side_effect=[TeamInfo(), error])
     monkeypatch.setattr(headless.game, "get_team_info", query)
-    message = (
-        await service.query(
-            (TEAM_ID, 234567, 345678),
-            TeamQueryActor(actor=_actor(), conversation=_group(), can_manage=True),
-        )
-    ).text
+    result = await service.query(
+        (TEAM_ID, 234567, 345678),
+        TeamQueryActor(actor=_actor(), conversation=_group(), can_manage=True),
+    )
+    message = result.text
     assert "战队ID：123456" in message
     assert "战队 234567 暂时查不了" in message
     assert "未继续查询的战队：345678" in message
-    assert message.endswith("订阅提示")
+    assert isinstance(result, TeamQueryReply)
+    assert result.offer is not None and result.offer.text == "订阅提示"
     assert query.await_count == len((TEAM_ID, 234567))
 
 
