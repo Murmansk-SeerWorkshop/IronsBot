@@ -546,7 +546,8 @@ async def test_rank_menu_quoted_member_uses_responder_identity() -> None:
 
 
 @pytest.mark.asyncio
-async def test_rank_score_menu_accepts_sparse_displayed_ranks() -> None:
+@pytest.mark.parametrize("success", [True, False])
+async def test_rank_score_menu_accepts_sparse_displayed_ranks(*, success: bool) -> None:
     service = _RankQueryService()
     service.score_prepared = RankListPreparedReply(
         "群星之巅榜\n383. 玩家甲（700383） 8884分\n385. 玩家乙（700385） 8884分",
@@ -554,6 +555,7 @@ async def test_rank_score_menu_accepts_sparse_displayed_ranks() -> None:
             RankListSelection(383, 700383, "玩家甲"),
             RankListSelection(385, 700385, "玩家乙"),
         ),
+        request_succeeded=success,
     )
     sessions = PortableQuerySessions()
 
@@ -579,6 +581,7 @@ async def test_rank_score_menu_accepts_sparse_displayed_ranks() -> None:
     )
 
     assert result.message.prompt is not None
+    assert result.message.request_succeeded is success
     assert tuple(choice.id for choice in result.message.prompt.choices) == (
         "383",
         "385",
