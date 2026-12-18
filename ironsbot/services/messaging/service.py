@@ -26,6 +26,7 @@ from ironsbot.services.messaging.subscription_options import (
 from ironsbot.services.messaging.subscriptions import (
     ACTIVITY_LEAD_HOURS_PREFERENCE,
     BUILTIN_PUSH_OPTIONS,
+    CRON_TIME_PREFERENCE,
     PushSubscriptionOption,
 )
 
@@ -369,13 +370,20 @@ class MessagingService:
 
         if not self._is_selected_private_conversation(conversation):
             return []
-        return build_push_time_options(
+        options = build_push_time_options(
             conversation,
             activity=self._activity,
             config=self._config,
             store=self._store,
             eligible_conversations=self._eligible_conversations,
         )
+        restricted = self._restricted_schedule_keys(conversation)
+        return [
+            option
+            for option in options
+            if option.preference_type != CRON_TIME_PREFERENCE
+            or option.key not in restricted
+        ]
 
     def update_push_time(
         self,
@@ -384,6 +392,19 @@ class MessagingService:
         option: PushTimeOption,
         value: str | None,
     ) -> str:
+        current = next(
+            (
+                candidate
+                for candidate in self.push_time_options(conversation)
+                if candidate.key == option.key
+                and candidate.feature == option.feature
+                and candidate.preference_type == option.preference_type
+            ),
+            None,
+        )
+        if current is None:
+            return "当前会话已不适用该推送，请重新打开推送时间菜单。"
+        option = current
         if value is None:
             self._store.clear_time_preference(
                 conversation,
@@ -431,8 +452,6 @@ class MessagingService:
         scheduler: Scheduler,
         activity_service: ActivityService,
     ) -> None:
-        from .subscriptions import CRON_TIME_PREFERENCE
-
         if option.preference_type == CRON_TIME_PREFERENCE:
             await self.register_schedules(scheduler)
             return
@@ -512,8 +531,6 @@ class MessagingService:
         self,
         conversation: ConversationRef,
     ) -> list[PushSubscriptionOption]:
-        from .schedules import eligible_group_schedule_conversations
-
         tasks = self._config.scheduled_actions
         features = {task.feature for task in tasks if task.enabled}
         options = build_schedule_subscription_options(
@@ -525,14 +542,19 @@ class MessagingService:
             ),
             store=self._store,
         )
-        restricted_keys = {
+        restricted_keys = self._restricted_schedule_keys(conversation)
+        return [option for option in options if option.key not in restricted_keys]
+
+    def _restricted_schedule_keys(self, conversation: ConversationRef) -> set[str]:
+        from .schedules import eligible_group_schedule_conversations
+
+        return {
             schedule_key(index, task)
-            for index, task in enumerate(tasks, start=1)
+            for index, task in enumerate(self._config.scheduled_actions, start=1)
             if task.target_groups
             and conversation
             not in eligible_group_schedule_conversations(task, index, messaging=self)
         }
-        return [option for option in options if option.key not in restricted_keys]
 
     def _prune_stale_preferences(self) -> PushPreferencePruneResult:
         valid_unsubscriptions: dict[ConversationRef, set[str]] = {}
