@@ -552,7 +552,7 @@ async def test_native_published_queries_cache_and_delivery(  # noqa: C901, PLR09
                 CachePaths(tmp_path / "cache"),
                 RenderConfig(),
                 database,
-                spawn=owner.create,
+                task_owner=owner,
             )
             native_renderer = coordinator.renderer
 
