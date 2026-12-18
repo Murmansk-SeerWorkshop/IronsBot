@@ -110,6 +110,8 @@ class ProactiveMessageDelivery:
     ) -> ProactiveDeliverySummary:
         """Deliver one message to many conversations with shared push policy."""
 
+        if intent and intent.caller_managed_retry:
+            max_attempts, retry_delays_seconds = 1, ()
         return await self.send_many(
             (
                 ProactiveDeliveryRequest(conversation, message, intent=intent)

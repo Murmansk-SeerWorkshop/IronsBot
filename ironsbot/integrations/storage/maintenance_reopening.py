@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -20,6 +21,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from ironsbot.core.tasks import TaskSpawner
+    from ironsbot.services.messaging.admin_notice import AdminNoticeSendSummary
 
 
 class SqliteGameRecoveryStore:
@@ -40,6 +42,17 @@ class SqliteGameRecoveryStore:
                         " PRIMARY KEY (scope, outage_at))",
                     ),
                 ),
+                SqliteMigration(
+                    2,
+                    (
+                        "ALTER TABLE game_recovery_notice"
+                        " ADD COLUMN claimed INTEGER NOT NULL DEFAULT 0",
+                        "CREATE TABLE game_recovery_receipt (scope TEXT NOT NULL,"
+                        " outage_at REAL NOT NULL, recipient TEXT NOT NULL,"
+                        " attempt INTEGER NOT NULL, outcome TEXT NOT NULL,"
+                        " PRIMARY KEY (scope, outage_at, recipient, attempt))",
+                    ),
+                ),
             ),
         )
 
@@ -47,6 +60,7 @@ class SqliteGameRecoveryStore:
         def clear(db: sqlite3.Connection) -> None:
             db.execute("DELETE FROM game_availability WHERE scope = ?", (scope,))
             db.execute("DELETE FROM game_recovery_notice WHERE scope = ?", (scope,))
+            db.execute("DELETE FROM game_recovery_receipt WHERE scope = ?", (scope,))
 
         await self._db.run_transaction(clear)
 
@@ -134,18 +148,26 @@ class SqliteGameRecoveryStore:
                 (checked - RECOVERY_NOTICE_TTL.total_seconds(),),
             )
             db.execute(
-                "INSERT OR IGNORE INTO game_recovery_notice VALUES (?, ?, ?)",
+                "DELETE FROM game_recovery_receipt WHERE NOT EXISTS ("
+                " SELECT 1 FROM game_recovery_notice n"
+                " WHERE n.scope = game_recovery_receipt.scope"
+                " AND n.outage_at = game_recovery_receipt.outage_at)"
+            )
+            db.execute(
+                "INSERT OR IGNORE INTO game_recovery_notice"
+                " (scope,outage_at,confirmed_at) VALUES (?, ?, ?)",
                 (scope, row[0], checked),
             )
 
         await self._db.run_transaction(confirm)
 
-    async def pending(self, scope: str, now: datetime) -> GameRecovery | None:
+    async def claim(self, scope: str, now: datetime) -> GameRecovery | None:
         def select(db: sqlite3.Connection) -> GameRecovery | None:
             row = db.execute(
-                "SELECT outage_at, confirmed_at FROM game_recovery_notice"
-                " WHERE scope = ? AND confirmed_at > ? AND confirmed_at <= ?"
-                " ORDER BY confirmed_at LIMIT 1",
+                "UPDATE game_recovery_notice SET claimed = 1 WHERE rowid = ("
+                " SELECT rowid FROM game_recovery_notice WHERE claimed = 0"
+                " AND scope = ? AND confirmed_at > ? AND confirmed_at <= ?"
+                " ORDER BY confirmed_at LIMIT 1) RETURNING outage_at, confirmed_at",
                 (scope, (now - RECOVERY_NOTICE_TTL).timestamp(), now.timestamp()),
             ).fetchone()
             if row is None:
@@ -156,13 +178,33 @@ class SqliteGameRecoveryStore:
 
         return await self._db.run_transaction(select)
 
-    async def finish(self, scope: str, event: GameRecovery) -> None:
-        await self._db.run_transaction(
-            lambda db: (
-                db.execute(
-                    "DELETE FROM game_recovery_notice"
-                    " WHERE scope = ? AND outage_at = ?",
-                    (scope, event.outage_at.timestamp()),
-                ).rowcount
+    async def settle(
+        self,
+        scope: str,
+        event: GameRecovery,
+        summary: AdminNoticeSendSummary,
+        *,
+        retry: bool,
+    ) -> None:
+        outcomes = dict.fromkeys(summary.failed, "failed_or_unknown")
+        for recipient in summary.unattempted:
+            if recipient in outcomes:
+                outcomes[recipient] = "unattempted"
+        outcomes.update(dict.fromkeys(summary.succeeded, "succeeded"))
+
+        def save(db: sqlite3.Connection) -> None:
+            db.executemany(
+                "INSERT INTO game_recovery_receipt VALUES (?, ?, ?, ?, ?)",
+                [
+                    (
+                        scope,
+                        event.outage_at.timestamp(),
+                        hashlib.sha256(repr(target).encode()).hexdigest(),
+                        2 if retry else 1,
+                        outcome,
+                    )
+                    for target, outcome in outcomes.items()
+                ],
             )
-        )
+
+        await self._db.run_transaction(save)
