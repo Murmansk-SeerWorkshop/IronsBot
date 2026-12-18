@@ -154,7 +154,9 @@
     .revision-field { margin-top: 4px; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
     .diff-field { color: #bdd5e6; font-size: 12px; font-weight: 600; margin-right: 6px; }
     .revision-text { color: #d5e5ef; white-space: pre-wrap; }
-    .revision-arrow { color: #9dc7df; text-decoration: none; }
+    .revision-arrow { color: #fff; text-decoration: none; }
+    .revision-text .numeric-delete { color: #ffb6bd; }
+    .revision-text .numeric-insert { color: #a0efbb; }
     .revision-text del { color: #ffb6bd; text-decoration: line-through; }
     .revision-text ins { color: #a0efbb; text-decoration: underline; }
     .revision-text, .item-name, .metadata, .item-description, .side-description, .skill-content { overflow-wrap: anywhere; word-wrap: break-word; word-break: break-all; }
@@ -304,7 +306,22 @@
               {% if item.diff_notice %}<div class="diff-notice">{{ item.diff_notice | e }}</div>{% endif %}
               {% if item.diff_fields %}
                 {% for field in item.diff_fields %}
-                  <div class="revision-field"><span class="diff-field">{{ field.label | e }}：</span><span class="revision-text">{% for fragment in field.fragments %}{% if fragment.kind == 'delete' %}<del>{{ bounded_text(fragment.text) }}</del>{% elif fragment.kind == 'insert' %}{% if loop.previtem is defined and loop.previtem.kind == 'delete' %}<span class="revision-arrow" aria-hidden="true"> → </span>{% endif %}<ins>{{ bounded_text(fragment.text) }}</ins>{% else %}{{ bounded_text(fragment.text) }}{% endif %}{% endfor %}</span></div>
+                  <div class="revision-field"><span class="diff-field">{{ field.label | e }}：</span><span class="revision-text">
+                    {%- for fragment in field.fragments -%}
+                      {%- if fragment.kind == 'insert' and loop.previtem is defined and loop.previtem.kind == 'delete' -%}
+                        <span class="revision-arrow" aria-hidden="true"> → </span>
+                      {%- endif -%}
+                      {%- if fragment.numeric -%}
+                        <span class="numeric-{{ fragment.kind }}">{{ bounded_text(fragment.text) }}</span>
+                      {%- elif fragment.kind == 'delete' -%}
+                        <del>{{ bounded_text(fragment.text) }}</del>
+                      {%- elif fragment.kind == 'insert' -%}
+                        <ins>{{ bounded_text(fragment.text) }}</ins>
+                      {%- else -%}
+                        {{ bounded_text(fragment.text) }}
+                      {%- endif -%}
+                    {%- endfor -%}
+                  </span></div>
                 {% endfor %}
               {% endif %}
             </div>
