@@ -10,6 +10,7 @@ from unittest.mock import Mock
 import pytest
 
 from ironsbot.integrations import litehtml
+from ironsbot.integrations.storage.render_cache import FileRenderCache
 from ironsbot.services.seer import image_failure_notice
 from ironsbot.services.seer.data import DataUnavailableError
 from ironsbot.services.seer.images import ImageKind, ImageSourceError, placeholder_image
@@ -95,6 +96,64 @@ async def test_pipeline_commits_only_complete_images(*, degraded: bool) -> None:
     assert result.status == ("degraded" if degraded else "complete")
     assert result.image == b"png"
     assert writes == ([] if degraded else [b"png"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bound", [False, True])
+@pytest.mark.parametrize("deferred", [False, True])
+async def test_cache_io_failure_preserves_completed_render_and_other_writes(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    *,
+    bound: bool,
+    deferred: bool,
+) -> None:
+    blocked = tmp_path / "not-a-directory"
+    blocked.write_bytes(b"existing-file")
+    cache = FileRenderCache(blocked, 1024, version_getter=lambda: "release")
+    target = cache.bind("release", lambda _: True) if bound else cache
+    entry = target.entry("new_content", "request")
+    healthy = FileRenderCache(
+        tmp_path / "healthy",
+        1024,
+        version_getter=lambda: "release",
+    ).entry("pet_info", "other")
+    coordinator = RenderCoordinator(_renderer, 1)
+
+    async def prepare() -> bytes:
+        image = await coordinator.render("", "test", {})
+        if deferred:
+            publish_render_cache(lambda: entry.put(image))
+        else:
+            entry.put(image)
+        publish_render_cache(lambda: healthy.put(image))
+        return image
+
+    result = await coordinator.execute(RenderRequest("test"), prepare)
+    assert result.status == "complete"
+    assert result.require_image() == b"png"
+    assert result.failure_stage is None
+    assert result.exception_type is None
+    assert healthy.get() == b"png"
+    assert blocked.read_bytes() == b"existing-file"
+    assert "Render cache write failed" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_preparation_io_error_is_not_a_cache_write_failure(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def prepare() -> bytes:
+        msg = "renderer input unavailable"
+        raise OSError(msg)
+
+    result = await RenderCoordinator(_renderer, 1).execute(
+        RenderRequest("test"), prepare
+    )
+    assert result.status == "failed"
+    assert result.image is None
+    assert result.exception_type == "OSError"
+    assert "Render cache write failed" not in caplog.text
 
 
 @pytest.mark.asyncio

@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import uuid
+from contextlib import suppress
 from threading import RLock
 from typing import TYPE_CHECKING
 
@@ -120,14 +121,18 @@ class VerifiedFileCache:
     @staticmethod
     def _atomic_write_bytes(path: Path, data: bytes) -> None:
         temporary = path.with_suffix(f".{uuid.uuid4().hex}.tmp")
-        temporary.write_bytes(data)
-        temporary.replace(path)
+        try:
+            temporary.write_bytes(data)
+            temporary.replace(path)
+        except BaseException:
+            # Preserve the original failure even if the directory is unavailable.
+            with suppress(OSError):
+                temporary.unlink(missing_ok=True)
+            raise
 
     @staticmethod
     def _atomic_write_text(path: Path, value: str) -> None:
-        temporary = path.with_suffix(f".{uuid.uuid4().hex}.tmp")
-        temporary.write_text(value, encoding="utf-8")
-        temporary.replace(path)
+        VerifiedFileCache._atomic_write_bytes(path, value.encode("utf-8"))
 
     @staticmethod
     def _remove_entry(index_path: Path, asset_path: Path) -> None:
