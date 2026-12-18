@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from ironsbot.core.platform import reference_digest
-from ironsbot.services.ai.client import AiRequestTimeoutError
+from ironsbot.services.ai.client import AiRequestConnectionError, AiRequestTimeoutError
 from ironsbot.services.ai.history import (
     HistoryMessage,
     append_turn,
@@ -279,21 +279,27 @@ class AiService:
         )
         try:
             result = await self._completion.complete(messages)
-        except AiRequestTimeoutError as exc:
-            logger.warning("AI chat API timed out")
+        except (AiRequestTimeoutError, AiRequestConnectionError) as exc:
+            timed_out = isinstance(exc, AiRequestTimeoutError)
             attempts = "；".join(exc.attempts)
-            await self._notify_admin_once(
-                "timeout",
-                _append_notice_source(
+            if timed_out:
+                logger.warning("AI chat API timed out")
+                message = (
                     "AI聊天接口响应超时。\n"
                     f"已配置提供商：{_configured_provider_summary(self._config)}\n"
                     f"超时时间：{self._config.timeout} 秒\n"
                     + (f"尝试记录：{attempts}\n" if attempts else "")
-                    + "请检查网络或适当调大 ai.timeout。",
-                    source_context,
-                ),
+                    + "请检查网络或适当调大 ai.timeout。"
+                )
+            else:
+                message = f"AI聊天接口连接失败。\n尝试记录：{attempts}"
+            await self._notify_admin_once(
+                "timeout" if timed_out else "connection",
+                _append_notice_source(message, source_context),
             )
-            return _Completion(error_reply=TIMEOUT_REPLY)
+            return _Completion(
+                error_reply=TIMEOUT_REPLY if timed_out else UNEXPECTED_ERROR_REPLY
+            )
         except Exception as exc:  # noqa: BLE001 - preserve fallback without logging provider payloads
             logger.error("AI chat failed: error_type=%s", type(exc).__name__)  # noqa: TRY400 - provider exceptions can echo prompts or credentials
             await self._notify_admin_once(
@@ -315,13 +321,15 @@ class AiService:
             )
 
         if result.error_kind == "empty_reply":
+            attempts = "；".join(result.attempts)
             await self._notify_admin_once(
                 "empty_reply",
                 _append_notice_source(
                     "AI聊天接口返回了空内容。\n"
                     f"提供商：{result.provider or '未知'}\n"
                     f"模型：{result.model or '未知'}\n"
-                    "请检查模型配置或稍后重试。",
+                    + (f"尝试记录：{attempts}\n" if attempts else "")
+                    + "请检查模型配置或稍后重试。",
                     source_context,
                 ),
             )
