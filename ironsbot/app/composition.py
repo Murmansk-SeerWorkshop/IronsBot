@@ -691,7 +691,9 @@ def build_application(settings: Settings) -> Application:  # noqa: PLR0915
         task_owner=task_owner,
         push_recovery=push_recovery,
         startup_image_update=partial(
-            run_background_image_update, operations.docker_update
+            run_background_image_update,
+            operations.docker_update,
+            operations.startup_notice,
         )
         if settings.operations.docker_update.check_on_startup
         else None,
