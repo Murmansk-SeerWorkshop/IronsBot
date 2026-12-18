@@ -91,6 +91,42 @@ async def test_fingerprint_mismatch_neither_loads_nor_notifies(
     notice.assert_not_awaited()
 
 
+@pytest.mark.parametrize("mode", ["missing", "match", "mismatch"])
+@pytest.mark.asyncio
+async def test_alias_digest_before_activation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    current, incoming = tmp_path / "old.sqlite", tmp_path / "new.sqlite"
+    for path, table in ((current, "baseline"), (incoming, "replacement")):
+        with sqlite3.connect(path) as db:
+            db.execute(f"CREATE TABLE {table}(id INTEGER)")
+        db.close()
+    original = current.read_bytes()
+    _DownloadClient.content = incoming.read_bytes()
+    monkeypatch.setattr(runner.httpx, "AsyncClient", _DownloadClient)
+    actual = hashlib.sha256(_DownloadClient.content).hexdigest()
+    digest = {"missing": None, "match": actual, "mismatch": "0" * 64}[mode]
+    databases = DatabaseManager()
+    try:
+        databases.load_from_file("aliases", str(current))
+        previous = databases.get_engine("aliases")
+        sync = DatabaseSync(databases)
+        sync.register("aliases", _source(local_path=str(current)))
+        old = hashlib.sha256(original).hexdigest()
+        sync.fingerprints["aliases"] = old
+        sync.registered_syncs["aliases"] = sync.registered_syncs["aliases"]._replace(
+            get_fingerprint=AsyncMock(return_value=digest)
+        )
+        ok = await sync.sync_database("aliases")
+        assert ok == (mode != "mismatch")
+        assert current.read_bytes() == (_DownloadClient.content if ok else original)
+        assert sync.fingerprints["aliases"] == (actual if ok else old)
+        if not ok:
+            assert databases.get_engine("aliases") is previous
+    finally:
+        databases.close()
+
+
 @pytest.mark.parametrize("failure", ["load", "save", "notify"])
 @pytest.mark.asyncio
 async def test_failures_do_not_report_false_success_or_revert_data(
