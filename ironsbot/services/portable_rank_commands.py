@@ -300,7 +300,8 @@ class _PortableRankOperations:
             )
 
         prompt = OutboundMessage.from_text(
-            f"{result.message}\n\n发送榜单中的名次查询对应玩家，发送 0 退出。"
+            f"{result.message}\n\n发送榜单中的名次查询对应玩家，发送 0 退出。",
+            request_succeeded=result.request_succeeded,
         )
         return PortableReply(
             self.sessions.offer_menu(
