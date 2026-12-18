@@ -327,7 +327,7 @@ async def test_custom_query_order_and_failed_render_do_not_poison_cache(
 
 
 @pytest.mark.asyncio
-async def test_missing_type_relations_render_neutral_multiplier_and_cache(
+async def test_missing_relation_is_not_cached_but_explicit_neutral_is(
     tmp_path: Path,
 ) -> None:
     data = FakeData()
@@ -353,6 +353,12 @@ async def test_missing_type_relations_render_neutral_multiplier_and_cache(
         yield TypeRenderSession(_repository(data), render, cache)
 
     service = TypeQueryService(session)
+    for failed in (await service.search("草"), await service.select(1)):
+        assert failed.reply is not None and not failed.reply.complete
+        assert "属性克制数据不完整" in failed.reply.text
+        assert failed.reply.image is None
+    assert render_calls == 0
+    data.dataset = _dataset(target)
     result = await service.search("草")
 
     assert result.reply is not None

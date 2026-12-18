@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Protocol
 from ironsbot.services.seer.query_result import QueryChoice, QueryReply, QueryResult
 from ironsbot.services.seer.rendering.cache_key import render_request_cache_key
 from ironsbot.services.seer.type_calc import (
+    MissingTypeRelationError,
     TypeCombinationSnapshot,
     TypeMatchup,
     TypeMatchupDataset,
@@ -58,7 +59,10 @@ class TypeQueryService:
             entry = inputs.cache.entry("type_matchup", key)
             if image := entry.get():
                 return QueryResult(reply=QueryReply(image=image))
-            result = await self._uncached(inputs, type_id, arg=arg)
+            try:
+                result = await self._uncached(inputs, type_id, arg=arg)
+            except MissingTypeRelationError as error:
+                return QueryResult(reply=QueryReply(text=str(error), complete=False))
             if result.reply is not None and result.reply.image:
                 entry.put(result.reply.image)
             return result
