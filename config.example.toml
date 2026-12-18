@@ -1458,6 +1458,10 @@ interval_minutes = 15
 # ZH: 间隔刷榜的分钟偏移；例如 interval_minutes=15、offset=4 时，每小时 04/19/34/49 分调度，之后再叠加随机抖动。
 interval_offset_minutes = 4
 # Default: 0
+# EN: Second within each scheduled minute before jitter (0-59). Example: 37.
+# ZH: 间隔刷榜在每个调度分钟内的起始秒数（0-59），之后再叠加随机抖动。例如 37。
+interval_offset_seconds = 0
+# Default: 0
 # EN: Random scheduler delay in seconds. Keeps refresh jobs away from exact clock ticks.
 # ZH: 每轮调度额外随机延后秒数，避免总在整点/固定秒触发。
 schedule_jitter_seconds = 240

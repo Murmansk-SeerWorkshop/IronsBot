@@ -26,6 +26,7 @@ from ironsbot.services.seer.rank_exclusions import RankExclusionPolicy
 from ironsbot.services.seer.rank_peak import (
     build_peak_rating_score,
 )
+from ironsbot.services.seer.rank_refresh_guard import RankRefreshPausedError
 from ironsbot.services.seer.sequ_extra import (
     UnityPartOneInfo,
     UnityPeakInfo,
@@ -303,6 +304,9 @@ class LocalRankService:
                     background=background,
                     actor=actor,
                 )
+            except RankRefreshPausedError:
+                logger.info("local rank cache auto refresh stopped: maintenance")
+                break
             except asyncio.TimeoutError:
                 result.failures.append(LocalRankRefreshFailure(player_id, "查询超时"))
             except PlayerRequestPausedError as error:
