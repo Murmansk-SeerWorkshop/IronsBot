@@ -8,8 +8,11 @@ from ironsbot.services.bilibili.parser import (
     dynamic_body_hydration_reason,
     dynamic_content,
     dynamic_id,
+    dynamic_image_urls,
     item_author_mid,
 )
+
+from .revisions import complete_display_body, complete_revision, valid_pictures
 
 logger = logging.getLogger(__name__)
 HTTP_OK = 200
@@ -31,6 +34,62 @@ def detail_item(response: DynamicDetailResponse) -> dict[str, Any] | None:
     data = payload.get("data") if isinstance(payload.get("data"), Mapping) else {}
     item = data.get("item") if isinstance(data, Mapping) else None
     return item if isinstance(item, dict) else None
+
+
+def display_detail(item: dict[str, Any]) -> dict[str, Any] | None:
+    """Drop unusable manifests without turning unknown media into a deletion."""
+    if not complete_display_body(item):
+        return None
+    modules = item["modules"]
+    dynamic = modules["module_dynamic"]
+    major = dynamic.get("major")
+    if not isinstance(major, dict):
+        return item
+    cleaned = dict(major)
+    for name, field, key in (("draw", "items", "src"), ("opus", "pics", "url")):
+        block = major.get(name)
+        if not isinstance(block, dict) or field not in block:
+            continue
+        if not valid_pictures(block[field], key):
+            cleaned[name] = {k: v for k, v in block.items() if k != field}
+    updated = {**dynamic, "major": cleaned}
+    return {**item, "modules": {**modules, "module_dynamic": updated}}
+
+
+def preserve_feed_images(
+    source: dict[str, Any], display: dict[str, Any]
+) -> dict[str, Any]:
+    if complete_revision(display) or dynamic_image_urls(display):
+        return display
+    feed = _feed_major(source)
+    modules = display["modules"]
+    dynamic = modules["module_dynamic"]
+    major = dynamic.get("major")
+    major = dict(major) if isinstance(major, dict) else {}
+    for name, field, key in (("draw", "items", "src"), ("opus", "pics", "url")):
+        block = feed.get(name)
+        pictures = block.get(field) if isinstance(block, dict) else None
+        if pictures and valid_pictures(pictures, key):
+            existing = major.get(name)
+            metadata = existing if isinstance(existing, dict) else {}
+            major[name] = {**metadata, field: pictures}
+            break
+    else:
+        return display
+    return {
+        **display,
+        "_ironsbot_display_only": True,
+        "modules": {**modules, "module_dynamic": {**dynamic, "major": major}},
+    }
+
+
+def _feed_major(source: dict[str, Any]) -> dict[str, Any]:
+    modules = source.get("modules")
+    dynamic = modules.get("module_dynamic") if isinstance(modules, dict) else None
+    major = dynamic.get("major") if isinstance(dynamic, dict) else None
+    if not isinstance(major, dict):
+        return {}
+    return major
 
 
 def opus_body_without_media(item: dict[str, Any]) -> str | None:
@@ -59,7 +118,11 @@ def fill_empty_draw_body(item: dict[str, Any], body: str) -> dict[str, Any]:
     if not isinstance(major, dict) or not isinstance(major.get("draw"), dict):
         return item
     augmented = {**dynamic, "desc": {"text": body}}
-    return {**item, "modules": {**modules, "module_dynamic": augmented}}
+    return {
+        **item,
+        "_ironsbot_display_only": True,
+        "modules": {**modules, "module_dynamic": augmented},
+    }
 
 
 async def hydrate_dynamic_item(  # noqa: PLR0911 - validation exits preserve source
@@ -104,10 +167,8 @@ async def hydrate_dynamic_item(  # noqa: PLR0911 - validation exits preserve sou
             author_mid,
         )
         return item
-    if (
-        dynamic_body_hydration_reason(resolved) is None
-        and len(dynamic_content(resolved)) > original_length
-    ):
-        return resolved
+    display = display_detail(resolved)
+    if display is not None and len(dynamic_content(display)) > original_length:
+        return preserve_feed_images(item, display)
     logger.warning("Bilibili dynamic detail rejected: id=%s reason=%s", item_id, reason)
     return item

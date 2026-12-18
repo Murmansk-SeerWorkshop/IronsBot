@@ -23,10 +23,12 @@ from ironsbot.services.bilibili.http_stats import (
     BiliRequestKind,
     BiliRequestOutcome,
 )
-from ironsbot.services.bilibili.hydration import opus_body_without_media
 from ironsbot.services.bilibili.parser import dynamic_id as item_id
 from ironsbot.services.bilibili.parser import item_author_mid
-from ironsbot.services.bilibili.revisions import complete_revision
+from ironsbot.services.bilibili.revisions import (
+    complete_display_body,
+    complete_revision,
+)
 from ironsbot.services.bilibili.service import BiliFeedResponse
 
 LIST_URL = "https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/all"
@@ -170,7 +172,7 @@ def _valid_detail(payload: Any, key: str, *, expandable: bool) -> bool:
         return False
     if expandable and (article_id(payload) or opus_summary_is_truncated(payload)):
         return True
-    return complete_revision(item) or opus_body_without_media(item) is not None
+    return complete_revision(item) or complete_display_body(item)
 
 
 async def fetch_bili_dynamic_detail(
