@@ -80,6 +80,14 @@ def _create_release(source: Path, scopes: tuple[str, ...]) -> tuple[Engine, date
         )
         session.execute(
             text("""
+            CREATE TABLE IF NOT EXISTS soulmark_icon (
+                pet_id INTEGER, soulmark_id INTEGER, icon_id INTEGER,
+                icon_png BLOB, icon_png_content_type TEXT
+            )
+        """)
+        )
+        session.execute(
+            text("""
             CREATE TABLE pet_special_effect_icon_candidate (
                 pet_id INTEGER, effect_key TEXT, status_id INTEGER, icon_asset_key TEXT
             )
@@ -510,26 +518,39 @@ def test_seer_database_ignores_runtime_schema_number(
 
 
 @pytest.mark.parametrize(
-    "missing", ["table", "diamonds_per_ticket", "source", "source_text"]
+    "table,column",
+    [
+        ("skin_ticket_rule", None),
+        ("skin_ticket_rule", "diamonds_per_ticket"),
+        ("skin_ticket_rule", "source"),
+        ("skin_ticket_rule", "source_text"),
+        ("soulmark_icon", None),
+        ("pet_special_effect_source", "source_detail"),
+        ("soulmark_icon", "icon_png"),
+        ("pet_soulmark_display_addition", "tags_json"),
+    ],
 )
-def test_seer_release_accepts_optional_ticket_rule_schema(
-    tmp_path: Path, missing: str
+def test_seer_release_distinguishes_optional_and_required_schema(
+    tmp_path: Path, table: str, column: str | None
 ) -> None:
     from ironsbot.integrations.seer_data.release_contract import (
         _schema_fingerprint,
         validate_published_seerapi_release,
     )
 
-    engine, _ = _create_release(tmp_path / "seerapi.sqlite", ("pet_info",))
+    source = tmp_path / "seerapi.sqlite"
+    engine, _ = _create_release(source, ("pet_info",))
+    databases = DatabaseManager()
+    data = SeerDatabase(databases, merge_connected_mintmarks=True)
     try:
         validate_published_seerapi_release(engine)
+        databases.load_from_file("seerapi", str(source))
+        original = data.render_asset_snapshot()
         with engine.begin() as connection:
-            if missing == "table":
-                connection.execute(text("DROP TABLE skin_ticket_rule"))
+            if column is None:
+                connection.execute(text(f"DROP TABLE {table}"))
             else:
-                connection.execute(
-                    text(f"ALTER TABLE skin_ticket_rule DROP COLUMN {missing}")
-                )
+                connection.execute(text(f"ALTER TABLE {table} DROP COLUMN {column}"))
             tables = tuple(
                 str(name)
                 for name in connection.execute(
@@ -550,8 +571,15 @@ def test_seer_release_accepts_optional_ticket_rule_schema(
                     "value": _schema_fingerprint(connection, tables),
                 },
             )
-        validate_published_seerapi_release(engine)
+        if table != "skin_ticket_rule":
+            with pytest.raises(SeerApiReleaseContractError, match="缺少必需"):
+                databases.load_from_file("seerapi", str(source))
+            assert original is not None and data.render_asset_snapshot() is original
+            assert data.version() != "unknown"
+        else:
+            validate_published_seerapi_release(engine)
     finally:
+        databases.close()
         engine.dispose()
 
 
