@@ -127,12 +127,16 @@ def test_local_rank_refresh_rejects_legacy_hour_and_minute(tmp_path: Path) -> No
         )
 
 
-def test_register_rank_page_refresh_jobs_uses_standard_scheduler_fields() -> None:
+@pytest.mark.parametrize("offset", [0, 37])
+def test_register_rank_page_refresh_jobs_uses_standard_scheduler_fields(
+    offset: int,
+) -> None:
     scheduler = FakeScheduler()
     config = RankPageRefreshConfig(
         enabled=True,
         interval_minutes=15,
         interval_offset_minutes=4,
+        interval_offset_seconds=offset,
         schedule_jitter_seconds=240,
         times=["01:15:20"],
     )
@@ -148,6 +152,7 @@ def test_register_rank_page_refresh_jobs_uses_standard_scheduler_fields() -> Non
             "replace_existing": True,
             "args": [HEADLESS, service],
             "minute": "4/15",
+            "second": offset,
             "jitter": 240,
         },
         {
