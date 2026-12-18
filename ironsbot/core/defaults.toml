@@ -323,8 +323,6 @@ docker_socket_path = "/var/run/docker.sock"
 watchtower_image = "containrrr/watchtower:latest"
 watchtower_docker_api_version = "1.40"
 timeout_seconds = 300.0
-handoff_timeout_seconds = 90.0
-fallback_to_current_image_on_handoff_failure = true
 
 [operations.private_extensions]
 enabled = false
