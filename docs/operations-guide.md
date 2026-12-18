@@ -227,6 +227,14 @@ SeerAPI 模型依赖跟踪 `Murmansk-SeerWorkshop/seerapi` 的 `main`，实际�
 
 `.env`、`.env.dev`、`.env.prod` 和真实运行数据不应提交到 Git。
 
+仓库根目录的双服务 Compose 使用 `docker compose --env-file .env.prod up -d`。
+将 IronsBot 凭据和两端共用的 `ONEBOT_ACCESS_TOKEN` 放在 `.env.prod`，
+仅从宿主机进程环境提供独立的 `NAPCAT_WEB_TOKEN`，不要放进 IronsBot 环境文件。
+Compose 用 `IRONSBOT_PORT`（默认 8080）统一容器监听、宿主机 8085 的映射和 NapCat 反连。
+Unraid 保持容器内 8080，若自定义监听端口需同步修改容器映射和反连地址。
+容器预检前须直接注入 `APP_CONFIG_PATH`，不能只依赖应用启动时加载的 dotenv。
+应用按进程、环境专用文件、基础文件的顺序取值，不展开文件中的变量引用。
+
 ## 上游更新策略
 
 本仓库已经是独立维护线，不再直接 merge 或 rebase
