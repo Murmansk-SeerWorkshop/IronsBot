@@ -57,6 +57,10 @@ def test_confirmed_edit_cancels_only_old_images(tmp_path: Path, *, late: bool) -
         assert revisions.observe(item, now, 123) is None
         assert ledger.stage_state(key, TARGET, "image:1") == "pending"
     assert revisions.observe(_item(text="edited"), now, 123)
+    ledger = SqliteDynamicDeliveryLedger(path)
+    if not late:
+        assert ledger.stage_state(key, TARGET, "image:1") == "pending"
+    assert revisions.observe(_item(text="edited", include_image=False), now, 123)
     if late:
         assert ledger.prepare(item, now, 123, targets, ())
         assert not ledger.image_units(key, TARGET, 2)
