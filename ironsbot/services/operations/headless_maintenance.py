@@ -14,7 +14,11 @@ from ironsbot.services.messaging.delivery_tasks import DeliveryIntent
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from ironsbot.services.messaging.admin_notice import AdminNoticeService
+    from ironsbot.services.messaging.admin_notice import (
+        AdminNoticeRecipient,
+        AdminNoticeSendSummary,
+        AdminNoticeService,
+    )
 
 UNAVAILABLE_MIN = timedelta(minutes=10)
 UNAVAILABLE_MAX_GAP = timedelta(minutes=5)
@@ -64,9 +68,16 @@ class GameRecoveryStore(Protocol):
         self, scope: str, logged_at: datetime, checked_at: datetime
     ) -> None: ...
 
-    async def pending(self, scope: str, now: datetime) -> GameRecovery | None: ...
+    async def claim(self, scope: str, now: datetime) -> GameRecovery | None: ...
 
-    async def finish(self, scope: str, event: GameRecovery) -> None: ...
+    async def settle(
+        self,
+        scope: str,
+        event: GameRecovery,
+        summary: AdminNoticeSendSummary,
+        *,
+        retry: bool,
+    ) -> None: ...
 
 
 class GameRecoveryService:
@@ -111,17 +122,35 @@ class GameRecoveryService:
             await self._store.clear_previous_run(self._scope)
 
     async def _deliver_pending(self) -> None:
-        while event := await self._store.pending(self._scope, self._now()):
-            await self._notices.send_feature_notice(
+        while event := await self._store.claim(self._scope, self._now()):
+            await self._send(event)
+
+    async def _send(self, event: GameRecovery) -> None:
+        deadline = event.confirmed_at + RECOVERY_NOTICE_TTL
+        recipients: tuple[AdminNoticeRecipient, ...] | None = None
+        for attempt in range(2):
+            if self._now() >= deadline:
+                return
+            summary = await self._notices.send_feature_notice(
                 "✅ 赛尔号服务已恢复\n确认时间："
                 f"{event.confirmed_at.astimezone(TZ_CN):%Y-%m-%d %H:%M:%S}（北京时间）",
                 action_name="headless game recovery notice",
                 subscription_key="seer_maintenance_notice",
+                recipients=recipients,
                 intent=DeliveryIntent(
                     f"game-recovered:{self._scope}:{event.outage_at.isoformat()}",
-                    (event.confirmed_at + RECOVERY_NOTICE_TTL).timestamp(),
+                    deadline.timestamp(),
                     feature="server_status_query",
                     discard_on_restart=True,
+                    caller_managed_retry=True,
+                    position=attempt,
                 ),
             )
-            await self._store.finish(self._scope, event)
+            await self._store.settle(self._scope, event, summary, retry=bool(attempt))
+            recipients = tuple(
+                target
+                for target in dict.fromkeys(summary.unattempted)
+                if target in summary.failed and target not in summary.succeeded
+            )
+            if not recipients:
+                return
