@@ -1,3 +1,4 @@
+from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
 
@@ -10,7 +11,7 @@ from ironsbot.config.models.identities import IdentityConfig
 from ironsbot.config.models.messaging import MessageConfig
 from ironsbot.config.platform_references import build_platform_reference_resolver
 from ironsbot.config.qq_references import QQReferenceResolver
-from ironsbot.core.bilibili import BiliConfig
+from ironsbot.core.bilibili import BiliConfig, BiliDynamicCategoryConfig
 from ironsbot.core.platform import ConversationRef, Platform
 from ironsbot.integrations.configured_targets.bilibili import (
     build_bili_configured_targets,
@@ -108,6 +109,50 @@ def _service(
         ),
         conversation,
     )
+
+
+def test_preview_window_filters_by_beijing_publication_time(tmp_path: Path) -> None:
+    service, _ = _service(tmp_path)
+    config = service.category_config_for_uid(912345678)
+    assert config is not None
+    config.categories["version_preview"] = BiliDynamicCategoryConfig.model_validate(
+        {
+            "label": "版本预告",
+            "patterns": ["新版本.*即将到来"],
+            "windows": [
+                {
+                    "weekdays": ["mon", "wed"],
+                    "start": "17:00",
+                    "end": "18:00",
+                    "patterns": ["新版本"],
+                }
+            ],
+        }
+    )
+    config.default_muted_categories.append("version_preview")
+    for utc, muted in (
+        ("2026-01-05T09:00+00:00", True),
+        ("2026-01-05T10:00+00:00", False),
+        ("2026-01-06T09:30+00:00", False),
+        ("2026-01-07T09:30+00:00", True),
+        (None, False),
+    ):
+        item = {
+            "modules": {
+                "module_author": {
+                    "pub_ts": int(datetime.fromisoformat(utc).timestamp())
+                    if utc
+                    else None
+                },
+                "module_dynamic": {"desc": {"text": "新版本"}},
+            }
+        }
+        categories = classify_dynamic(item, config)
+        assert categories == (("version_preview",) if muted else ())
+        targets = service.push_targets_for_dynamic(912345678, categories=categories)
+        assert targets.has_targets is not muted
+    strong = {"modules": {"module_dynamic": {"desc": {"text": "新版本即将到来"}}}}
+    assert classify_dynamic(strong, config) == ("version_preview",)
 
 
 def test_category_subscriptions_filter_and_toggle_per_conversation(
