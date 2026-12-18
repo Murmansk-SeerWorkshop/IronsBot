@@ -407,6 +407,9 @@ class SqliteDynamicDeliveryLedger(ConversationQueueStore):
         ):
             return False
         with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not self._owns_execution(db, dynamic_id):
+                return False
             if (
                 db.execute(
                     "SELECT 1 FROM stages WHERE dynamic_id=? "
@@ -433,17 +436,7 @@ class SqliteDynamicDeliveryLedger(ConversationQueueStore):
                 (dynamic_id,),
             ).fetchone()
             if row is not None and not row[0]:
-                ownership = delivery_execution.get()
-                return (
-                    ownership is not None
-                    and ownership[0] == dynamic_id
-                    and db.execute(
-                        "SELECT 1 FROM delivery_executions "
-                        "WHERE id=? AND owner=? AND expires>?",
-                        (*ownership, time.time()),
-                    ).fetchone()
-                    is not None
-                )
+                return ownership is not None
             return (
                 db.execute(
                     "UPDATE delivery_rounds SET count=count+1,completed=0 "
@@ -455,6 +448,9 @@ class SqliteDynamicDeliveryLedger(ConversationQueueStore):
 
     def finish_round(self, dynamic_id: str) -> None:
         with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not self._owns_execution(db, dynamic_id):
+                return
             db.execute(
                 "UPDATE delivery_rounds SET completed=1, "
                 "count=CASE WHEN EXISTS (SELECT 1 FROM stages "
