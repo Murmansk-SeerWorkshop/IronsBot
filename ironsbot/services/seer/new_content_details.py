@@ -73,11 +73,14 @@ class NewContentDetailService:
         if item.category == "skill":
             return format_new_content_skill_detail(item)
         if item.category in {"autocard_card", "autocard_role"}:
-            return self.autocard.select(
-                AutocardPromptValue(
-                    kind="role" if item.category == "autocard_role" else "card",
-                    item_id=item.entity_id,
-                )
+            kind = "role" if item.category == "autocard_role" else "card"
+            value = AutocardPromptValue(
+                "card_group" if item.grouped_card else kind, item.entity_id
+            )
+            return (
+                self.autocard.select(value, companion_id=item.awakened.entity_id)
+                if item.awakened
+                else self.autocard.select(value)
             )
         if item.category in {
             "pet",
@@ -190,6 +193,21 @@ def format_new_content_autocard_chip_detail(item: NewContentItem) -> str:
 
 
 def format_new_content_revision_detail(item: NewContentItem) -> str:
+    if item.grouped_card:
+        variants = (item, item.awakened) if item.awakened else (item,)
+        return "\n".join(
+            text.replace(
+                "【本周变更】",
+                f"【本周变更 · {variant.card_variant or '卡牌'} {variant.entity_id}】",
+                1,
+            )
+            for variant in variants
+            if (text := _single_revision_detail(variant))
+        )
+    return _single_revision_detail(item)
+
+
+def _single_revision_detail(item: NewContentItem) -> str:
     fields, notice = present_field_changes(item)
     lines = [notice] if notice else []
     covered_chip_effect = (
