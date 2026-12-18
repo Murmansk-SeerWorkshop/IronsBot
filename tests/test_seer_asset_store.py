@@ -191,6 +191,20 @@ def _store(
 
 
 @pytest.mark.asyncio
+async def test_competing_writer_does_not_discard_download(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    first = _store(FakeImageSource(), tmp_path)
+    source = FakeImageSource(result=b"downloaded")
+    second = _store(source, tmp_path)
+    with first._disk._writer():
+        assert await second.fetch("pet_head", "5") == b"downloaded"
+    assert "Asset cache writer busy" in caplog.text
+    assert await second.fetch("pet_head", "5") == b"downloaded"
+    assert source.calls == 1
+
+
+@pytest.mark.asyncio
 async def test_success_logs_original_route_then_cache_hits_without_raw_keys(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
