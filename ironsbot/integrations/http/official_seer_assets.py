@@ -18,7 +18,11 @@ from typing import TYPE_CHECKING
 from httpx import HTTPError, HTTPStatusError
 
 from ironsbot.services.seer.asset_diagnostics import asset_stage
-from ironsbot.services.seer.images import ImageSourceError, RetryableImageSourceError
+from ironsbot.services.seer.images import (
+    ImageSourceError,
+    OfficialAssetError,
+    RetryableImageSourceError,
+)
 
 from .official_index import parse_index
 
@@ -216,6 +220,13 @@ def _decode(data: bytearray, textures: tuple[Texture, ...]) -> dict[str, bytes]:
                 == item.blob
             ):
                 result[item.path] = png
+            else:
+                _LOGGER.warning("Official texture blob mismatch key=%s", item.blob[:12])
+        else:
+            _LOGGER.warning("Official pixel or size mismatch key=%s", item.blob[:12])
+    for missing in wanted.values():
+        if missing.path not in seen:
+            _LOGGER.warning("Official texture missing key=%s", missing.blob[:12])
     return result
 
 
@@ -323,7 +334,7 @@ class OfficialSeerAssets:
                 )
             return await asyncio.to_thread(parse_index, bytes(data), version)
         except (ValueError, struct.error) as exc:
-            raise ImageSourceError("Invalid_official_index") from exc
+            raise OfficialAssetError("官方索引解析失败") from exc
 
     async def _download(self, name: str, limit: int) -> bytearray:
         data = bytearray()
@@ -337,7 +348,7 @@ class OfficialSeerAssets:
                 response.raise_for_status()
                 async for chunk in response.aiter_bytes():
                     if len(data) + len(chunk) > limit:
-                        raise ImageSourceError("Oversized_official_asset")
+                        raise OfficialAssetError("官方资源超出大小限制")
                     data.extend(chunk)
         except HTTPStatusError as exc:
             status = exc.response.status_code
@@ -359,7 +370,7 @@ class OfficialSeerAssets:
                     self._indices.popitem(last=False)
             entry = (await asyncio.shield(task)).get(texture.path)
             if not entry:
-                raise ImageSourceError("Missing_official_path")
+                raise OfficialAssetError("官方索引缺少路径")
             bundle = Bundle(*entry, "", version)
         return await self._fetch(bundle, texture)
 
@@ -379,7 +390,7 @@ class OfficialSeerAssets:
             result = await asyncio.shield(task)
         if data := result.get(key):
             return data
-        raise ImageSourceError("官方素材包不可用或纹理与发布原图不一致")
+        raise OfficialAssetError("官方纹理未通过验证或缺失")
 
     async def _decode_bundle(self, bundle: Bundle, data: bytearray) -> dict[str, bytes]:
         if not bundle.version:
@@ -414,17 +425,19 @@ class OfficialSeerAssets:
                     if bundle.sha256
                     else hashlib.md5(data, usedforsecurity=False).hexdigest()
                 )
-                if len(data) != bundle.size or digest != (bundle.sha256 or bundle.name):
-                    return {}
+                if len(data) != bundle.size:
+                    raise OfficialAssetError("官方资源包大小不符")
+                if digest != (bundle.sha256 or bundle.name):
+                    raise OfficialAssetError("官方资源包哈希不符")
                 try:
                     result = await self._decode_bundle(bundle, data)
-                except Exception as error:  # noqa: BLE001 - third-party decoder boundary
+                except Exception as error:
                     _LOGGER.warning(
                         "Official bundle decode failed: %s", type(error).__name__
                     )
-                    return {}
-        except (HTTPError, TimeoutError, OSError, ValueError):
-            return {}
+                    raise OfficialAssetError("官方资源包解码失败") from error
+        except (HTTPError, TimeoutError, OSError) as error:
+            raise RetryableImageSourceError("Official_asset_unavailable") from error
         else:
             if result:
                 self._ready[bundle] = result

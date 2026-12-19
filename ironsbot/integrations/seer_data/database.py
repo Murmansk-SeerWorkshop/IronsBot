@@ -325,6 +325,24 @@ class SeerDatabase:
 
         return self._publication().assets
 
+    def basic_icon_keys(self) -> list[tuple[ImageKind, str]]:
+        """Only warm published basic icons, never portraits or inventory."""
+        with self.query(
+            lambda session: session.execute(
+                text(
+                    "SELECT asset_kind, asset_key FROM render_asset_manifest "
+                    "WHERE available = 1 AND asset_kind IN ('element_type','common') "
+                    "ORDER BY asset_kind DESC, asset_key"
+                )
+            ).all()
+        ) as rows:
+            return [
+                ("element_type" if kind == "element_type" else "common", str(key))
+                for kind, key in rows
+                if (kind == "element_type" and str(key).isdigit())
+                or (kind == "common" and key == "prop")
+            ]
+
     def on_publication_loaded(self, callback: Callable[[], object]) -> None:
         self._databases.add_load_listener(SEERAPI_DB, callback)
 

@@ -183,6 +183,10 @@ class ImageSourceError(RuntimeError):
     pass
 
 
+class OfficialAssetError(ImageSourceError):
+    """Safe static official resource diagnostic."""
+
+
 class RetryableImageSourceError(ImageSourceError):
     """An upstream request may succeed later without changing the asset."""
 
@@ -217,6 +221,10 @@ class SeerImageSource(Protocol):
     ) -> bytes: ...
 
 
+AssetFetch = Callable[[], Awaitable[bytes]]
+AssetAdmission = Callable[[AssetFetch], Awaitable[bytes]]
+
+
 @dataclass(frozen=True, slots=True)
 class PreparedImageRequest:
     """One immutable source identity paired with its exact download operation."""
@@ -226,6 +234,7 @@ class PreparedImageRequest:
     # Presentation-only fallback; its bytes must never enter the asset cache.
     fallback: Callable[[], bytes] | None = None
     flight_policy: str = ""
+    scheduled: Callable[[AssetAdmission], Awaitable[bytes]] | None = None
 
 
 class SeerImageRequestSource(Protocol):

@@ -166,6 +166,7 @@ if TYPE_CHECKING:
     from ironsbot.services.operations.headless_session import HeadlessSessionFactory
     from ironsbot.services.portable_query_sessions import PortableQuerySessions
     from ironsbot.services.private_conversation_routes import PrivateConversationRoutes
+    from ironsbot.services.seer.images import SeerImageSource
     from ironsbot.services.seer.lucky_skin_window import (
         LuckySkinWindowOffer,
         LuckySkinWindowResult,
@@ -183,6 +184,7 @@ class SeerComponents:
     """Seer-facing services and their reusable rendering dependencies."""
 
     seer: SeerQueryResources
+    basic_icons: SeerImageSource
     lucky_skin_window: LuckySkinWindowService
     team_resource: TeamResourceService
     local_rank: LocalRankService
@@ -670,6 +672,7 @@ def build_seer_components(  # noqa: PLR0913, PLR0915 - explicit composition boun
         lucky_skin_window, pet, features, query_sessions, context, actor, result
     )
     return SeerComponents(
+        basic_icons=images,
         seer=SeerQueryResources(
             SeerDataQueryService(
                 PublishedDataQueryRepository(seer_database),
