@@ -10,6 +10,7 @@ from fastapi import FastAPI
 from ironsbot.app.activity_composition import build_activity_service
 from ironsbot.app.ai_health import check_configured_ai_api
 from ironsbot.app.application import Application
+from ironsbot.app.basic_icons import icon_warmup_hook
 from ironsbot.app.bilibili_composition import (
     build_bilibili_components,
     build_bilibili_monitor,
@@ -664,6 +665,9 @@ def build_application(settings: Settings) -> Application:  # noqa: PLR0915
                 scheduler=scheduler,
                 seer_database=operations.seer_database,
             ),
+        ),
+        icon_warmup_hook(
+            operations.seer_database, seer_components.basic_icons, task_owner
         ),
     ]
     resource_shutdown_hooks = [
