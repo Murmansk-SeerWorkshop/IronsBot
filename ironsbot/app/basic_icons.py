@@ -5,16 +5,24 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from functools import partial
 from typing import TYPE_CHECKING
 
 from ironsbot.services.seer.images import ImageSourceError
 
 if TYPE_CHECKING:
     from ironsbot.app.lifecycle import TaskOwner
+    from ironsbot.core.plugin_install import NamedLifecycleHook
     from ironsbot.integrations.seer_data.database import SeerDatabase
     from ironsbot.services.seer.images import SeerImageSource
 
 logger = logging.getLogger(__name__)
+
+
+def icon_warmup_hook(
+    db: SeerDatabase, images: SeerImageSource, owner: TaskOwner
+) -> NamedLifecycleHook:
+    return "basic_icons", partial(start_icon_warmup, db, images, owner)
 
 
 async def start_icon_warmup(
