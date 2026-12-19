@@ -188,6 +188,7 @@ assert [name for name, _hook in state.lifecycle.resource_startup_hooks] == [
     "push_tasks_recover",
     "identity_links",
     "data_sync",
+    "basic_icons",
     "qq_official",
     "onebot_transport",
 ]
