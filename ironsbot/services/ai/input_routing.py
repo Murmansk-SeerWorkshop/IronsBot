@@ -7,8 +7,10 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from ironsbot.core.commands import command_text_matches
 from ironsbot.core.message_input import MessageInputKind
 from ironsbot.core.platform import reference_digest
+from ironsbot.services.ai.intent import matches_manual_text
 from ironsbot.services.seer.query_commands import is_query_input_syntax
 
 if TYPE_CHECKING:
@@ -68,13 +70,15 @@ class AiInputRoutingService:
             self._log(message, "owned_by_command")
             return AiInputDecision()
 
-        available = self._available_ai_commands(command_context)
+        available = self._available_ai_commands(command_context, message.text)
+        intent = any(key.startswith("ai_intent.") for key in available)
         if message.kind is MessageInputKind.BOT_MENTION:
             if not message.text.strip():
                 return AiInputDecision(offer_addressed_hint=True)
             chat = "ai_chat.group" in available
             self._log(message, "chat_allowed" if chat else "chat_not_authorized")
             return AiInputDecision(
+                try_intent=intent,
                 try_chat=chat,
                 offer_addressed_hint=not chat,
             )
@@ -87,9 +91,7 @@ class AiInputRoutingService:
             "chat_allowed" if "ai_chat.private" in available else "chat_not_authorized",
         )
         return AiInputDecision(
-            try_intent=any(
-                command_id.startswith("ai_intent.") for command_id in available
-            ),
+            try_intent=intent,
             try_chat=(
                 command_context.conversation.kind == "private"
                 and "ai_chat.private" in available
@@ -134,7 +136,9 @@ class AiInputRoutingService:
             )
         )
 
-    def _available_ai_commands(self, context: CommandContext) -> frozenset[str]:
+    def _available_ai_commands(
+        self, context: CommandContext, text: str
+    ) -> frozenset[str]:
         return frozenset(
             command.id
             for command in self._commands.executable_for_context(
@@ -142,4 +146,10 @@ class AiInputRoutingService:
                 self._features,
             )
             if command.plugin_id in _AI_PLUGIN_IDS
+            and (
+                command.plugin_id != "ai_intent"
+                or context.conversation.kind == "private"
+                or command_text_matches(text, command.examples)
+                or matches_manual_text(text, command.examples)
+            )
         )

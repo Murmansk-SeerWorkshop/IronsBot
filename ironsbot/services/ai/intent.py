@@ -36,12 +36,17 @@ _MANUAL_REQUEST = re.compile(
 )
 
 
+def matches_manual_text(text: str, keywords: Sequence[str]) -> bool:
+    return command_text_matches("手册", keywords) and (
+        _MANUAL_REQUEST.fullmatch(normalize_command_text(text)) is not None
+    )
+
+
 def is_manual_request(action: AiIntentAction, text: str) -> bool:
     return (
         action.action == "promotion"
         and action.promotion == "fire_manual"
-        and contains_any_keyword("手册", action.keywords)
-        and _MANUAL_REQUEST.fullmatch(normalize_command_text(text)) is not None
+        and matches_manual_text(text, action.keywords)
     )
 
 

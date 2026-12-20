@@ -91,7 +91,7 @@ class _Executor:
         **_kwargs: object,
     ) -> tuple[OutboundMessage, ...]:
         assert action is ACTION
-        assert text == "加入战队"
+        assert text in {"加入战队", "我想要手册"}
         return (
             OutboundMessage.from_text("第一条"),
             OutboundMessage.from_text("第二条"),
@@ -126,7 +126,7 @@ def _catalog(config: MessageConfig | None = None) -> CommandCatalog:
                         id="ai_intent.team",
                         plugin_id="ai_intent",
                         section="AI",
-                        examples=("加入战队",),
+                        examples=("加入战队", "手册"),
                         description="加入战队意图",
                         features_any=("ai_intent",),
                         interaction="automatic",
@@ -407,10 +407,14 @@ async def test_unmatched_explicit_queries_do_not_enter_ai_or_recommendations(
 
 
 @pytest.mark.asyncio
-async def test_group_direct_intent_returns_every_action_message() -> None:
+@pytest.mark.parametrize("mentions_bot", [True, False])
+@pytest.mark.parametrize("text", ["加入战队", "我想要手册"])
+async def test_group_direct_intent_returns_every_action_message(
+    *, mentions_bot: bool, text: str
+) -> None:
     ai = _Ai(action=ACTION)
     router = _router(ai)
-    context = _context(GROUP, "加入战队")
+    context = _context(GROUP, text, mentions_bot=mentions_bot)
 
     assert router.recognizes(context)
     reply = await router.dispatch(context)
@@ -419,9 +423,22 @@ async def test_group_direct_intent_returns_every_action_message() -> None:
     assert reply.message.parts == (TextPart("第一条"),)
     assert reply.additional_messages[0].parts == (TextPart("第二条"),)
     assert ai.chat_calls == []
+    assert len(ai.intent_calls) == 1
+    assert ai.intent_calls[0][0] == text
     source_context = ai.intent_calls[0][1]
     assert source_context is not None
     assert "平台：qq_official" in source_context
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", ["我不要手册", "手册更新了吗", "群里的普通聊天"])
+async def test_group_discussion_does_not_trigger_recommendations(text: str) -> None:
+    ai = _Ai(action=ACTION)
+    router = _router(ai)
+    context = _context(GROUP, text)
+    assert not router.recognizes(context)
+    assert await router.dispatch(context) is None
+    assert not ai.intent_calls and not ai.chat_calls
 
 
 @pytest.mark.asyncio
