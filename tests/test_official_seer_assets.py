@@ -4,13 +4,40 @@
 import asyncio
 import hashlib
 from dataclasses import replace
+from types import SimpleNamespace
 
 import httpx
 import pytest
+from PIL import Image
 
 from ironsbot.app.lifecycle import TaskOwner
 from ironsbot.integrations.http import official_seer_assets as assets
 from ironsbot.services.seer.images import ImageSourceError
+
+
+def test_atlas_sprite_must_match_published_pixels(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    unity = pytest.importorskip("UnityPy")
+    path = "assets/art/ui/assets/pettype/10.png"
+
+    class Sprite:
+        image = Image.new("RGBA", (3, 2), "blue")
+
+    obj = SimpleNamespace(
+        type=SimpleNamespace(name="Sprite"), deref_parse_as_object=Sprite
+    )
+    monkeypatch.setattr(unity.classes, "Sprite", Sprite)
+    monkeypatch.setattr(unity, "load", lambda _: SimpleNamespace(container={path: obj}))
+    digest = hashlib.sha256(Sprite.image.tobytes()).hexdigest()
+    texture = assets.Texture(path, "0" * 40, Sprite.image.size, digest)
+    assert path in assets._decode(bytearray(), (texture,))
+    for invalid in (
+        replace(texture, rgba="a" * 64),
+        replace(texture, size=(2, 3)),
+        replace(texture, rgba=""),
+    ):
+        assert not assets._decode(bytearray(), (invalid,))
 
 
 @pytest.mark.asyncio

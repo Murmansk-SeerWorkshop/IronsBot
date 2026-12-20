@@ -183,7 +183,7 @@ def _decode(data: bytearray, textures: tuple[Texture, ...]) -> dict[str, bytes]:
             module=r"UnityPy\.helpers\.Tpk",
         )
         import UnityPy
-        from UnityPy.classes import Texture2D
+        from UnityPy.classes import Sprite, Texture2D
 
     wanted = {
         (
@@ -198,13 +198,16 @@ def _decode(data: bytearray, textures: tuple[Texture, ...]) -> dict[str, bytes]:
     for path, obj in UnityPy.load(bytes(data)).container.items():
         if (item := wanted.get(path.lower())) is None:
             continue
-        texture = obj.deref_parse_as_object() if obj.type.name == "Texture2D" else None
-        if not isinstance(texture, Texture2D):
+        if obj.type.name not in {"Texture2D", "Sprite"}:
+            continue
+        texture = obj.deref_parse_as_object()
+        if not isinstance(texture, (Texture2D, Sprite)):
             continue
         if item.path in seen:
             result.pop(item.path, None)
             continue
         seen.add(item.path)
+        # Sprite.image extracts just the selected region of a packed atlas.
         image = texture.image.convert("RGBA")
         if not item.rgba or (
             image.size == item.size
