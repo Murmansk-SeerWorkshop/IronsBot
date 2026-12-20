@@ -1,5 +1,19 @@
 # Repository History Rules
 
+- All agents, including subagents, must default to the existing main worktree.
+  Before adding a worktree or cloning another copy, explain why it is needed
+  and where it will live, then obtain explicit user approval. This also applies
+  to isolated verification and history rewrites.
+- For history cleanup, after creating an approved temporary checkout, fetch
+  and safely align main in the original worktree with GitHub before rewriting.
+  After an authorized push, return there and repeat the check before cleanup.
+  Verify local main, origin/main and GitHub main have the same SHA and zero
+  ahead/behind counts. Stop and report unexpected remote changes, unprotected
+  local commits or any risk to uncommitted work. Never force-reset to align.
+- At task completion, clean up only temporary checkouts created for this task.
+  Verify the path, archive coverage and local changes (including untracked and
+  ignored files) first. If any work may be lost, keep the checkout and report
+  its path and reason. Do not delete branches or backups as part of cleanup.
 - Read `docs/engineering-workflow.md` before changing history or publishing.
 - New commits require a specific English Conventional Commit title and equivalent
   English/Chinese reasons, scope and evidence-backed verification notes.
