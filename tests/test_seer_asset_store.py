@@ -31,6 +31,40 @@ SECOND_FETCH_COUNT = 2
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [4, 8])
+async def test_basic_icon_gets_next_slot_before_queued_heads(limit: int) -> None:
+    queue = seer_assets._AssetQueue(limit)
+    group = object()
+    started: asyncio.Queue[str] = asyncio.Queue()
+    release = asyncio.Semaphore(0)
+
+    async def fetch() -> bytes:
+        return b"test"
+
+    async def run(name: str) -> None:
+        ticket = seer_assets._Ticket(
+            {group}, name == "element", PreparedImageRequest(name, fetch)
+        )
+        async with queue.slot(ticket):
+            started.put_nowait(name)
+            await release.acquire()
+
+    tasks = [asyncio.create_task(run("head")) for _ in range(limit * 2)]
+    tasks.append(asyncio.create_task(run("element")))
+    try:
+        async with asyncio.timeout(2):
+            for _ in range(limit):
+                assert await started.get() == "head"
+            release.release()
+            assert await started.get() == "element"
+    finally:
+        for _ in tasks:
+            release.release()
+        await asyncio.gather(*tasks)
+    assert queue._free == limit
+
+
+@pytest.mark.asyncio
 async def test_cold_heads_share_slots_and_rotate_between_renders(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
