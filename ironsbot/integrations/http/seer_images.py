@@ -48,6 +48,7 @@ if TYPE_CHECKING:
 
     from ironsbot.integrations.http.clients import HttpClients
     from ironsbot.services.seer.images import (
+        AssetAdmission,
         AssetRepositoryKind,
         ImageKind,
         PublishedRenderAssetSnapshot,
@@ -232,6 +233,9 @@ class HttpSeerImageSource:
             fetch=operation,
             fallback=partial(placeholder_image, kind) if fallback else None,
             flight_policy="pet-info" if bounded else "",
+            scheduled=partial(operation)
+            if kind in {"pet_head", "element_type"}
+            else None,
         )
 
     async def _race_sources(  # noqa: PLR0913
@@ -241,6 +245,7 @@ class HttpSeerImageSource:
         snapshot: PublishedRenderAssetSnapshot,
         urls: tuple[str, ...],
         cnb_url: str | None,
+        admit: AssetAdmission | None = None,
         *,
         bounded: bool,
         blob: str | None,
@@ -314,6 +319,15 @@ class HttpSeerImageSource:
                         ),
                     )
                 )
+        if admit is not None:
+            # Unity already owns a bounded, shared bundle task. Only serial
+            # icon routes use this callback; hedged races keep one outer slot.
+            routes = [
+                route
+                if route.name == "official-unity"
+                else Route(route.name, partial(admit, route.fetch))
+                for route in routes
+            ]
         return await race(
             routes,
             self._health,

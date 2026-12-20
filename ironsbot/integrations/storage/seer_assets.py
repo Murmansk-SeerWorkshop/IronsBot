@@ -32,12 +32,17 @@ from ironsbot.services.seer.render_pipeline import current_render
 from .verified_file_cache import VerifiedFileCache
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable
+    from collections.abc import AsyncIterator
     from pathlib import Path
 
     from ironsbot.config.models.seer import RenderConfig
     from ironsbot.core.tasks import TaskSpawner
-    from ironsbot.services.seer.images import SeerImageRequestSource, SeerImageSource
+    from ironsbot.services.seer.images import (
+        AssetFetch,
+        PreparedImageRequest,
+        SeerImageRequestSource,
+        SeerImageSource,
+    )
 
 
 _NEGATIVE_STATUS_CODES = frozenset({404, 410})
@@ -56,6 +61,8 @@ class SeerAssetStoreLimits:
 @dataclass(eq=False, slots=True)
 class _Ticket:
     groups: set[object]
+    basic: bool
+    request: PreparedImageRequest
     ready: asyncio.Future[None] | None = None
 
 
@@ -64,6 +71,7 @@ class _AssetQueue:
         self._free = limit
         self._pending: OrderedDict[object, dict[_Ticket, None]] = OrderedDict()
         self._last: object | None = None
+        self._basic_turn = True
 
     def join(self, ticket: _Ticket, group: object) -> None:
         if ticket.ready is None:
@@ -84,7 +92,11 @@ class _AssetQueue:
             if self._last in self._pending:
                 self._pending.move_to_end(self._last)
             group = next(iter(self._pending))
-            ticket = next(iter(self._pending[group]))
+            tickets = self._pending[group]
+            ticket = next(
+                (t for t in tickets if t.basic == self._basic_turn), next(iter(tickets))
+            )
+            self._basic_turn = not ticket.basic
             # A shared flight can win on any render's turn, but only once.
             self._remove(ticket)
             self._last = group
@@ -167,9 +179,7 @@ class SeerAssetStore:
         )
         started = time.monotonic()
         try:
-            data, route = await self._get_or_fetch(
-                cache_key, request.fetch, request.flight_policy
-            )
+            data, route = await self._get_or_fetch(cache_key, request, kind)
         except ImageSourceError:
             if request.fallback is None:
                 raise
@@ -188,34 +198,35 @@ class SeerAssetStore:
     async def _get_or_fetch(
         self,
         cache_key: str,
-        fetch: Callable[[], Awaitable[bytes]],
-        flight_policy: str,
+        request: PreparedImageRequest,
+        kind: ImageKind,
     ) -> tuple[bytes, str]:
         if (asset := self._memory.get(cache_key)) is not None:
             return asset, "memory-cache"
         if self._is_negative(cache_key):
             asset_stage("缺失缓存")
             raise ImageSourceStatusError(404, "cached missing image")
-        return await self._await_shared_fetch(cache_key, fetch, flight_policy)
+        return await self._await_shared_fetch(cache_key, request, kind)
 
     async def _await_shared_fetch(
         self,
         cache_key: str,
-        fetch: Callable[[], Awaitable[bytes]],
-        flight_policy: str,
+        request: PreparedImageRequest,
+        kind: ImageKind,
     ) -> tuple[bytes, str]:
+        flight_policy = request.flight_policy
         flight_key = f"{cache_key}:{flight_policy}" if flight_policy else cache_key
         shared = self._inflight.get(flight_key)
         render = current_render.get()
         group = render.trace_id if render is not None else asset_group.get() or "direct"
         if shared is None:
-            ticket = _Ticket({group})
+            ticket = _Ticket({group}, kind in {"element_type", "common"}, request)
             progress = AssetProgress(cache_key[:12])
             token = shared_asset_progress.set(progress)
             waiter_token = asset_wait.set(None)
             try:
                 task = self._spawn(
-                    self._load_or_fetch(cache_key, fetch, ticket),
+                    self._load_or_fetch(cache_key, ticket),
                     name=f"seer-asset:{cache_key}",
                 )
             finally:
@@ -241,7 +252,6 @@ class SeerAssetStore:
     async def _load_or_fetch(
         self,
         cache_key: str,
-        fetch: Callable[[], Awaitable[bytes]],
         ticket: _Ticket,
     ) -> bytes:
         asset_stage("磁盘缓存读取")
@@ -250,25 +260,29 @@ class SeerAssetStore:
                 progress.source = "disk-cache"
             self._memory.put(cache_key, asset)
             return asset
-        return await self._fetch_and_store(cache_key, fetch, ticket)
+        return await self._fetch_and_store(cache_key, ticket)
 
     async def _fetch_and_store(
         self,
         cache_key: str,
-        fetch: Callable[[], Awaitable[bytes]],
         ticket: _Ticket,
     ) -> bytes:
-        try:
+        async def admitted(fetch: AssetFetch) -> bytes:
             asset_stage("下载名额排队")
             async with self._queue.slot(ticket):
                 asset_stage("上游请求")
-                token = asset_source.set("unknown")
-                try:
-                    asset = await fetch()
-                    if (progress := current_asset_progress()) is not None:
-                        progress.source = asset_source.get()
-                finally:
-                    asset_source.reset(token)
+                return await fetch()
+
+        request = ticket.request
+        token = asset_source.set("unknown")
+        try:
+            asset = (
+                await request.scheduled(admitted)
+                if request.scheduled
+                else await admitted(request.fetch)
+            )
+            if (progress := current_asset_progress()) is not None:
+                progress.source = asset_source.get()
         except ImageSourceStatusError as error:
             if (
                 error.status_code in _NEGATIVE_STATUS_CODES
@@ -281,8 +295,8 @@ class SeerAssetStore:
                 if len(self._negative) > _MAX_MISSING_ASSETS:
                     self._negative.popitem(last=False)
             raise
-        except ImageSourceError:
-            raise
+        finally:
+            asset_source.reset(token)
         if not asset:
             raise ImageSourceError("图片响应为空")
         self._negative.pop(cache_key, None)

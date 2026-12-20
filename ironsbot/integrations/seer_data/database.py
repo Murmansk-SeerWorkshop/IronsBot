@@ -325,6 +325,23 @@ class SeerDatabase:
 
         return self._publication().assets
 
+    def basic_icon_keys(self) -> list[tuple[ImageKind, str]]:
+        """Only warm published basic icons, never portraits or inventory."""
+        with self.query(
+            lambda session: (
+                session.execute(
+                    text(
+                        "SELECT asset_key FROM render_asset_manifest "
+                        "WHERE available = 1 AND asset_kind = 'element_type' "
+                        "ORDER BY asset_key"
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        ) as rows:
+            return [("element_type", str(key)) for key in rows]
+
     def on_publication_loaded(self, callback: Callable[[], object]) -> None:
         self._databases.add_load_listener(SEERAPI_DB, callback)
 

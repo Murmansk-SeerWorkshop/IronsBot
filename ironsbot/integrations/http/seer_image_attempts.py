@@ -12,7 +12,11 @@ from ironsbot.services.seer.asset_diagnostics import (
     asset_source,
     current_asset_progress,
 )
-from ironsbot.services.seer.images import ImageSourceError
+from ironsbot.services.seer.images import (
+    ImageSourceError,
+    OfficialAssetError,
+    RetryableImageSourceError,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -28,8 +32,19 @@ def attempt_outcome(error: BaseException) -> str:
     if isinstance(error, TimeoutError):
         return "单路时限耗尽"
     if isinstance(error, ImageSourceError):
-        return "校验失败"
+        return _image_outcome(error)
     return type(error).__name__
+
+
+def _image_outcome(error: ImageSourceError) -> str:
+    cause = error.__cause__
+    if isinstance(cause, HTTPStatusError):
+        return f"HTTP {cause.response.status_code}"
+    if isinstance(error, RetryableImageSourceError):
+        return f"网络请求失败({type(cause).__name__})" if cause else "上游暂不可用"
+    if isinstance(error, OfficialAssetError):
+        return str(error)
+    return "校验失败"
 
 
 @contextmanager
