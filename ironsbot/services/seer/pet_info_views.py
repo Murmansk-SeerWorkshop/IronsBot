@@ -166,11 +166,12 @@ class PetSpecialEffectView:
 
 @dataclass(frozen=True, slots=True)
 class SoulmarkIconAsset:
-    """A soulmark icon ID and its optional published Flash PNG fallback."""
+    """Legacy selected PNG or independently published Flash and Unity PNGs."""
 
     icon_id: int
     png: bytes | None
     content_type: str
+    client_pngs: tuple[bytes | None, bytes | None] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -224,6 +225,7 @@ class PetInfoAssets:
     item_icons: tuple[tuple[int, bytes], ...]
     special_effect_icons: tuple[tuple[tuple[str, str], bytes], ...]
     soulmark_icons: tuple[tuple[int, bytes], ...] = ()
+    flash_icons: tuple[tuple[int, bytes], ...] = ()
 
     @property
     def type_icon_by_id(self) -> Mapping[int | str, bytes]:
