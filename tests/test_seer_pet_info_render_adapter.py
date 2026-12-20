@@ -235,6 +235,61 @@ async def test_render_adapter_closes_sql_session_before_fetching_assets(
     assert {category for category, _key in cache.values} == {"pet_info"}
 
 
+def test_soulmark_pair_keeps_fixed_slots_even_for_identical_pixels() -> None:
+    png = _body_png()
+    buf = BytesIO()
+    with Image.open(BytesIO(png)) as im:
+        im.save(buf, "PNG", compress_level=0)
+    pair = pet_info_renderer._soulmark_pair
+    missing = pet_info_renderer.placeholder_image("soulmark_icon")
+    assert buf.getvalue() != png
+    assert pair(png, png) == (png, png, True)
+    assert pair(buf.getvalue(), png) == (buf.getvalue(), png, True)
+    assert pair(png, None) == (png, missing, False)
+    assert pair(b"broken", png) == (missing, png, False)
+    assert pair(None, None) == (None, None, False)
+    other = pet_info_renderer._flip_pet_body(png)
+    assert pair(png, other) == (png, other, True)
+
+
+@pytest.mark.asyncio
+async def test_dual_soulmark_recovers_without_mirroring_legacy_png(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    png = _body_png()
+    flash = pet_info_renderer._flip_pet_body(png)
+    snapshot = _snapshot()
+    icon = SoulmarkIconAsset(42, png, "image/png", (flash, None))
+    snapshot = replace(
+        snapshot, display=replace(snapshot.display, soulmark_icons=((7, icon),))
+    )
+    monkeypatch.setattr(pet_info_renderer, "_load_gender_icon", lambda _: png)
+
+    class Images:
+        online = False
+
+        async def fetch(self, kind: str, key: str, *, fallback: bool) -> bytes:
+            if kind == "soulmark_icon":
+                assert key == "42" and not fallback
+                if not self.online:
+                    raise ImageSourceError
+            return png
+
+    images = Images()
+    source = cast("SeerImageSource", images)
+    assets, complete = await pet_info_renderer._load_assets(source, snapshot)
+    assert not complete
+    assert assets.flash_icons == ((7, flash),)
+    assert assets.soulmark_icons == (
+        (7, pet_info_renderer.placeholder_image("soulmark_icon")),
+    )
+    images.online = True
+    assets, complete = await pet_info_renderer._load_assets(source, snapshot)
+    assert complete
+    assert assets.flash_icons == ((7, flash),)
+    assert assets.soulmark_icons == ((7, png),)
+
+
 @pytest.mark.asyncio
 async def test_soulmark_fallback_survives_shared_asset_session(
     monkeypatch: pytest.MonkeyPatch,

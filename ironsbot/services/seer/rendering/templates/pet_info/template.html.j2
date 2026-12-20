@@ -220,6 +220,26 @@
         .sm-icon-row {
             margin: 2px 0 12px;
             text-align: left;
+            border-spacing: 0;
+        }
+
+        .sm-icon-row td {
+            height: 72px;
+            padding: 0;
+            line-height: 0;
+            vertical-align: middle;
+        }
+
+        .sm-icon-row .sm-client {
+            width: 24px;
+            color: #9fd6ff;
+            font-size: 16px;
+            line-height: 20px;
+            text-align: center;
+        }
+
+        .sm-icon-row .sm-flash {
+            padding-right: 12px;
         }
 
         .sm-icon {
@@ -483,6 +503,20 @@
 <body>
 
     {% from "skill_card_macro.html.j2" import skill_card %}
+    {% macro soulmark_icons(sm) %}
+    {% if sm.icon %}
+    <table class="sm-icon-row">
+        <tr>
+            {% if sm.flash_icon %}
+            <td class="sm-client">F<br>端<br>→</td>
+            <td class="sm-flash"><img class="sm-icon" src="{{ sm.flash_icon }}" /></td>
+            <td class="sm-client">U<br>端<br>→</td>
+            {% endif %}
+            <td><img class="sm-icon" src="{{ sm.icon }}" /></td>
+        </tr>
+    </table>
+    {% endif %}
+    {% endmacro %}
 
     <div class="container">
         {# ===== 两栏内容 ===== #}
@@ -588,11 +622,7 @@
                         <div class="sec-title">魂印</div>
                         {% for sm in base_soulmarks %}
                         <div class="sm-item">
-                            {% if sm.icon %}
-                            <div class="sm-icon-row">
-                                <img class="sm-icon" src="{{ sm.icon }}" />
-                            </div>
-                            {% endif %}
+                            {{ soulmark_icons(sm) }}
                             <div class="sm-desc">{{ sm.desc }}</div>
                             {% if sm.tags or sm.intensified or sm.is_adv or sm.pve_effective is not none %}
                             <div class="sm-tags">
@@ -655,11 +685,7 @@
                         </div>
                         {% endif %}
                             {% endif %}
-                            {% if sm.icon %}
-                            <div class="sm-icon-row">
-                                <img class="sm-icon" src="{{ sm.icon }}" />
-                            </div>
-                            {% endif %}
+                            {{ soulmark_icons(sm) }}
                             <div class="sm-desc">{{ sm.desc }}</div>
                             {% if sm.tags or sm.intensified or sm.is_adv or sm.pve_effective is not none %}
                             <div class="sm-tags">

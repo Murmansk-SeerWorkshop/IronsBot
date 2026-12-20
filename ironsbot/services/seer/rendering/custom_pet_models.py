@@ -56,6 +56,7 @@ class SkillDict(TypedDict):
 
 
 class SoulmarkDict(TypedDict):
+    flash_icon: str | None
     id: int
     desc: str
     intensified: bool

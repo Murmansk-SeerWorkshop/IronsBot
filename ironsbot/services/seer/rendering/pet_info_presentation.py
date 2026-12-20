@@ -67,7 +67,9 @@ def present_pet_info(
         if name_counts[effect["name"]] == 1
         and (color := effect.get("color")) is not None
     }
-    soulmarks = _soulmark_views(snapshot, effect_colors, assets.soulmark_icon_by_id)
+    soulmarks = _soulmark_views(
+        snapshot, effect_colors, assets.soulmark_icon_by_id, dict(assets.flash_icons)
+    )
     soulmarks.extend(
         _soulmark_display_addition_views(
             snapshot.display.soulmark_display_additions,
@@ -271,6 +273,7 @@ def _soulmark_views(
     snapshot: PetInfoSnapshot,
     effect_colors: Mapping[str, str],
     unity_icons: Mapping[int, bytes],
+    flash_icons: Mapping[int, bytes],
 ) -> list[SoulmarkDict]:
     order = snapshot.display.soulmark_order_by_id
     icons = snapshot.display.soulmark_icon_by_id
@@ -297,6 +300,11 @@ def _soulmark_views(
                 pve_effective=soulmark.pve_effective,
                 tags=list(soulmark.tags),
                 icon_id=icon.icon_id if icon is not None else None,
+                flash_icon=(
+                    _data_uri(flash_icons[soulmark.id], "image/png")
+                    if soulmark.id in flash_icons
+                    else None
+                ),
                 icon_asset_url=None,
                 icon=(
                     _data_uri(icon_png, "image/png") if icon_png is not None else None
@@ -344,6 +352,7 @@ def _soulmark_display_addition_views(
             icon_id=None,
             icon_asset_url=None,
             icon=None,
+            flash_icon=None,
         )
         for addition in additions
     ]

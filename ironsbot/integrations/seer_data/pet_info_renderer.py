@@ -6,8 +6,11 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass
+from io import BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from PIL import Image
 
 from ironsbot.services.seer.asset_diagnostics import (
     PORTRAIT_ASSET_TIMEOUT_SECONDS,
@@ -31,7 +34,7 @@ from .pet_body_preparation import flip_pet_body as _flip_pet_body
 from .pet_info_repository import load_pet_info_snapshot
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable
+    from collections.abc import Awaitable, Mapping
 
     from ironsbot.core.outbound import ExecutionIdentity
     from ironsbot.services.seer.data import SeerDataReader
@@ -43,6 +46,7 @@ if TYPE_CHECKING:
     from ironsbot.services.seer.pet_info_views import (
         PetInfoSnapshot,
         PetItemSnapshot,
+        SoulmarkIconAsset,
     )
     from ironsbot.services.seer.render_cache import RenderCache
     from ironsbot.services.seer.rendering import HtmlTemplateRenderer
@@ -135,8 +139,16 @@ async def _load_assets(
         )
     )
     soulmark_icons = snapshot.display.soulmark_icon_by_id
+    published = {
+        icon.icon_id: icon.client_pngs[1]
+        for icon in soulmark_icons.values()
+        if icon.client_pngs and icon.client_pngs[1]
+    }
     soulmark_icon_ids = tuple(
-        sorted({icon.icon_id for icon in soulmark_icons.values() if icon.icon_id > 0})
+        sorted(
+            {icon.icon_id for icon in soulmark_icons.values() if icon.icon_id > 0}
+            - published.keys()
+        )
     )
     fallback_icons = {
         icon_id: next(
@@ -191,13 +203,8 @@ async def _load_assets(
         icon_id: requested[soulmark_offset + index]
         for index, icon_id in enumerate(soulmark_icon_ids)
     }
-    display_soulmark_icons = tuple(
-        (
-            soulmark_id,
-            result.data if result.error is None else icon.png or result.data,
-        )
-        for soulmark_id, icon in soulmark_icons.items()
-        if (result := unity_soulmark_icons.get(icon.icon_id)) is not None
+    display_soulmark_icons, flash_icons, incomplete = _resolve_soulmarks(
+        soulmark_icons, unity_soulmark_icons
     )
     assets = PetInfoAssets(
         gender_icon=_load_gender_icon(snapshot.pet.gender_id),
@@ -223,22 +230,14 @@ async def _load_assets(
             for index, key in enumerate(effect_icon_keys)
             if (result := requested[effect_offset + index]).error is None
         ),
-        soulmark_icons=display_soulmark_icons,
+        soulmark_icons=tuple(display_soulmark_icons.items()),
+        flash_icons=tuple(flash_icons.items()),
     )
     failures = tuple(result for result in requested if result.error is not None)
-    flash_icon_ids = {
-        icon_id
-        for icon_id in soulmark_icon_ids
-        if all(
-            bool(icon.png)
-            for icon in soulmark_icons.values()
-            if icon.icon_id == icon_id
-        )
-    }
     reportable_failures = tuple(
         result
         for result in failures
-        if result.kind != "soulmark_icon" or int(result.key) not in flash_icon_ids
+        if result.kind != "soulmark_icon" or int(result.key) not in fallback_icons
     )
     if reportable_failures and image_failure_reporter is not None:
         await report_render_asset_failures(
@@ -250,7 +249,65 @@ async def _load_assets(
             ),
             execution_identity,
         )
-    return assets, not reportable_failures
+    if incomplete:
+        mark_render_degraded()
+    return assets, not reportable_failures and not incomplete
+
+
+def _resolve_soulmarks(
+    soulmark_icons: Mapping[int, SoulmarkIconAsset],
+    unity_soulmark_icons: Mapping[int, _LoadedRenderAsset],
+) -> tuple[dict[int, bytes], dict[int, bytes], bool]:
+    display_soulmark_icons: dict[int, bytes] = {}
+    flash_icons: dict[int, bytes] = {}
+    incomplete = False
+    for soulmark_id, icon in soulmark_icons.items():
+        result = unity_soulmark_icons.get(icon.icon_id)
+        if icon.client_pngs is None:
+            if result is not None:
+                display_soulmark_icons[soulmark_id] = (
+                    result.data if result.error is None else icon.png or result.data
+                )
+            continue
+        flash, unity = icon.client_pngs
+        if result is not None and result.error is None:
+            unity = result.data
+        left, right, complete = _soulmark_pair(flash, unity)
+        incomplete |= not complete
+        if left:
+            flash_icons[soulmark_id] = left
+        if right:
+            display_soulmark_icons[soulmark_id] = right
+    return display_soulmark_icons, flash_icons, incomplete
+
+
+_MAX_SOULMARK_EDGE = 2048
+
+
+def _valid_soulmark_png(data: bytes | None) -> bool:
+    if not data:
+        return False
+    try:
+        with Image.open(BytesIO(data), formats=["PNG"]) as image:
+            if max(image.size) > _MAX_SOULMARK_EDGE:
+                return False
+            image.load()
+            return True
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return False
+
+
+def _soulmark_pair(
+    flash: bytes | None, unity: bytes | None
+) -> tuple[bytes | None, bytes | None, bool]:
+    left, right = _valid_soulmark_png(flash), _valid_soulmark_png(unity)
+    if not left and not right:
+        return None, None, False
+    if not left:
+        return placeholder_image("soulmark_icon"), unity, False
+    if not right:
+        return flash, placeholder_image("soulmark_icon"), False
+    return flash, unity, True
 
 
 @dataclass(frozen=True, slots=True)
@@ -355,8 +412,7 @@ async def _load_soulmark_icon_asset(
             data = await images.fetch("soulmark_icon", key, fallback=False)
     except ImageSourceError as error:
         logger.warning(
-            "Unity soulmark icon unavailable; trying Flash fallback: "
-            "icon_id=%s error_type=%s",
+            "Unity soulmark icon unavailable: icon_id=%s error_type=%s",
             icon_id,
             type(error).__name__,
         )
