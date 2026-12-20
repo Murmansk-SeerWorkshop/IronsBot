@@ -22,7 +22,6 @@ from ironsbot.core.platform import BotAccountRef, Platform
 from ironsbot.integrations.qq_official.api_errors import QQOfficialHttpClient
 from ironsbot.integrations.qq_official.controlled_upload import ControlledMediaUploader
 from ironsbot.integrations.qq_official.group_message_events import (
-    GROUP_MESSAGE_CREATE,
     enable_qq_event_dispatch,
     is_recipient_state_event,
     parse_message_event,
@@ -486,9 +485,6 @@ class QQOfficialRuntime:
                 str(author.get("username") or author.get("nickname") or "").strip()
                 if isinstance(author := (event.raw or {}).get("author"), Mapping)
                 else ""
-            ),
-            automatic_fallback_allowed=(
-                event_type != GROUP_MESSAGE_CREATE or mentions_bot
             ),
         )
         transport = QQOfficialReplyTransport(
