@@ -1051,12 +1051,34 @@ cnb_repo = ""
 # Example: "data/sendpic"
 local_root = "sendpic"
 
-# EN: The packaged commands are enabled by default: 学习力, 巅峰姬, 必先,
-# 技能石, 周年庆伪随机表. Every custom command uses one schema:
+# EN: Omit all configs to inherit all packaged commands. An explicit list replaces
+# the selection. Set enabled = false under an existing id to disable it.
+# ZH: 省略全部 configs 时沿用内置名单；显式列出时只启用选中的指令。
+# 要关闭某项，在对应 id 下添加 enabled = false，不要重复填写同一 id。
+# 学习力表
+[[messaging.sendpic.configs]]
+id = "study-table"
+
+# 巅峰姬
+[[messaging.sendpic.configs]]
+id = "peak-guide"
+
+# 必先
+[[messaging.sendpic.configs]]
+id = "initiative"
+
+# 技能石
+[[messaging.sendpic.configs]]
+id = "skill-stone"
+
+# 周年庆伪随机表
+[[messaging.sendpic.configs]]
+id = "anniversary-random-table"
+
+# EN: Every custom command uses one schema:
 # mode="single" requires image_file; mode="indexed" requires image_dir and
 # image_filename_template. Local paths are relative to local_root.
-# ZH: 默认启用内置口令：学习力、巅峰姬、必先、技能石、周年庆伪随机表。
-# 自定义图片命令共用一套配置：mode="single" 需要
+# ZH: 自定义图片命令共用一套配置：mode="single" 需要
 # image_file；mode="indexed" 需要 image_dir 和 image_filename_template。
 # 本地图片路径相对于 local_root。
 #
@@ -1069,12 +1091,6 @@ local_root = "sendpic"
 # mode = "single"
 # image_file = "example.png"
 # message_template = "{image}"
-#
-# EN: Override a packaged command by repeating its id. For example, disable one:
-# ZH: 使用相同 id 可覆盖内置口令，例如关闭“技能石”：
-# [[messaging.sendpic.configs]]
-# id = "skill-stone"
-# enabled = false
 
 [messaging.command_cooldown]
 # Default: false
