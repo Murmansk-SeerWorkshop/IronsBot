@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: MIT
 from __future__ import annotations
 
+import base64
 from dataclasses import replace
+from io import BytesIO
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from jinja2 import Environment, FileSystemLoader
+from PIL import Image
 
 from ironsbot.services.seer.pet_info_views import (
     PetCoreSnapshot,
@@ -26,7 +29,10 @@ from ironsbot.services.seer.render_paths import (
     CUSTOM_PET_INFO_TEMPLATE_PATH,
     SHARED_TEMPLATE_PATH,
 )
-from ironsbot.services.seer.rendering.pet_info_presentation import present_pet_info
+from ironsbot.services.seer.rendering.pet_info_presentation import (
+    _soulmark_uri,
+    present_pet_info,
+)
 from ironsbot.services.seer.rendering.pet_info_renderer import render_pet_info_document
 
 if TYPE_CHECKING:
@@ -37,6 +43,23 @@ if TYPE_CHECKING:
     from ironsbot.services.seer.rendering.custom_pet_models import SpecialEffectDict
 
 EXPECTED_RENDER_WIDTH = 1200
+
+
+def test_soulmark_centers_visible_bounds_without_erasing_translucency() -> None:
+    icon = Image.new("RGBA", (100, 90))
+    icon.paste((255, 255, 255, 255), (10, 10, 44, 78))
+    icon.putpixel((99, 89), (255, 255, 255, 15))
+    halo_alpha = 12
+    icon.putpixel((9, 40), (255, 255, 255, halo_alpha))
+    raw = BytesIO()
+    icon.save(raw, format="PNG")
+    with Image.open(
+        BytesIO(base64.b64decode(_soulmark_uri(raw.getvalue()).split(",")[1]))
+    ) as result:
+        assert result.size == (72, 72)
+        alpha = result.getchannel("A")
+        assert alpha.point([0] * 16 + [255] * 240).getbbox() == (19, 2, 53, 70)
+        assert alpha.getpixel((18, 32)) == halo_alpha
 
 
 @pytest.mark.parametrize("height,weight", [(None, None), (0.0, 0.0), (12.5, 20.0)])
