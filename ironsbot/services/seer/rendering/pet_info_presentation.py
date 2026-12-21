@@ -4,10 +4,14 @@
 from __future__ import annotations
 
 import base64
+import math
 import re
 from collections import Counter
+from io import BytesIO
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, cast
+
+from PIL import Image
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -147,6 +151,39 @@ def present_pet_info(
 
 def _data_uri(data: bytes, content_type: str = "image/png") -> str:
     return f"data:{content_type};base64,{base64.b64encode(data).decode('ascii')}"
+
+
+_MAX_SOULMARK_EDGE = 2048
+_SOULMARK_SIZE = 72
+_SOULMARK_MARGIN = 2
+
+
+def _soulmark_uri(data: bytes) -> str:
+    try:
+        with Image.open(BytesIO(data), formats=["PNG"]) as image:
+            if max(image.size) > _MAX_SOULMARK_EDGE:
+                return _data_uri(data)
+            rgba = image.convert("RGBA")
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return _data_uri(data)
+
+    # Threshold only the measuring mask. Retain soft edges in the original RGBA.
+    bounds = rgba.getchannel("A").point([0] * 16 + [255] * 240).getbbox()
+    x0, y0, x1, y1 = bounds or rgba.getbbox() or (0, 0, *rgba.size)
+    size = _SOULMARK_SIZE
+    side = max(x1 - x0, y1 - y0) * size / (size - 2 * _SOULMARK_MARGIN)
+    left, top = (x0 + x1 - side) / 2, (y0 + y1 - side) / 2
+    # Crop pads out-of-bounds edges with transparency even for full-bleed icons.
+    x, y = math.floor(left), math.floor(top)
+    crop = rgba.crop((x, y, math.ceil(left + side), math.ceil(top + side)))
+    canvas = crop.resize(
+        (size, size),
+        Image.Resampling.LANCZOS,
+        box=(left - x, top - y, left + side - x, top + side - y),
+    )
+    output = BytesIO()
+    canvas.save(output, format="PNG")
+    return _data_uri(output.getvalue())
 
 
 def _stats_view(stats: Any) -> dict[str, int]:
@@ -301,14 +338,12 @@ def _soulmark_views(
                 tags=list(soulmark.tags),
                 icon_id=icon.icon_id if icon is not None else None,
                 flash_icon=(
-                    _data_uri(flash_icons[soulmark.id], "image/png")
+                    _soulmark_uri(flash_icons[soulmark.id])
                     if soulmark.id in flash_icons
                     else None
                 ),
                 icon_asset_url=None,
-                icon=(
-                    _data_uri(icon_png, "image/png") if icon_png is not None else None
-                ),
+                icon=(_soulmark_uri(icon_png) if icon_png is not None else None),
             )
         )
     return result
