@@ -625,6 +625,13 @@ check_second = 5
 # ZH: 10:00 至 20:00（含）每半小时后第 5、20、60 秒检查，60 指下一分钟第 0 秒。
 boost_windows = [{ start = "10:00:00", end = "20:30:00", interval_minutes = 30, offset_seconds = [5, 20, 60] }]
 
+[bilibili.image_compression]
+# 仅用于 B 站动态图片，按每张图片限制体积。
+enabled = true
+max_size_mib = 5
+jpeg_quality = 95
+min_jpeg_quality = 85
+
 [bilibili.detail_backoff]
 # EN: Enable locally to limit automatic retries on explicit risk responses only.
 # ZH: 本地风控退避默认关闭。个人配置改为 true 才开启；服务端 Retry-After 始终生效。

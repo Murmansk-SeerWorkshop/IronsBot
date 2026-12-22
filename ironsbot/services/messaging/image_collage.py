@@ -130,6 +130,7 @@ class ImageCollageService:
     max_output_side: int = DEFAULT_MAX_OUTPUT_SIDE
     max_output_pixels: int = DEFAULT_MAX_OUTPUT_PIXELS
     download_concurrency: int = DEFAULT_DOWNLOAD_CONCURRENCY
+    output_filter: Callable[[PreparedImage], tuple[PreparedImage, ...]] | None = None
 
     async def compose_urls(self, urls: Sequence[str]) -> bytes:
         normalized = tuple(url.strip() for url in urls if url.strip())

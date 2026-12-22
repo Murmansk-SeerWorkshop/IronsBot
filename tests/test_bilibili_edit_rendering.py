@@ -1,17 +1,20 @@
 from __future__ import annotations
 
+from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
 
 from ironsbot.app.lifecycle import TaskOwner
+from ironsbot.core.bilibili import BiliImageCompression
 from ironsbot.core.outbound import BinaryImagePart, OutboundMessage, TextPart
 from ironsbot.integrations.bilibili_image_diff import compare_images
 from ironsbot.integrations.storage.bilibili_delivery_ledger import (
     SqliteDynamicDeliveryLedger,
 )
 from ironsbot.services.bilibili.edit_rendering import BiliEditRenderer
+from ironsbot.services.bilibili.image_compression import compress_dynamic
 from ironsbot.services.bilibili.target_models import BiliPushTargets
 from ironsbot.services.messaging.image_collage import ImageCollageError
 from ironsbot.services.seer.render_coordinator import RenderCoordinator
@@ -51,6 +54,9 @@ async def test_old_404_uses_exact_frozen_bytes_and_compares_only_changed_region(
                 "fetch_image": fetch,
                 "max_source_bytes": 20_000_000,
                 "inspect_animation": None,
+                "output_filter": staticmethod(
+                    partial(compress_dynamic, BiliImageCompression())
+                ),
             },
         )(),
     )
@@ -116,6 +122,7 @@ async def test_missing_old_image_keeps_new_image_and_explicit_label(
                 "fetch_image": staticmethod(fetch),
                 "max_source_bytes": 20_000_000,
                 "inspect_animation": None,
+                "output_filter": None,
             },
         )(),
     )

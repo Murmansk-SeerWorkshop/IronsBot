@@ -144,6 +144,13 @@ class _Preparation:
             if self.combine and len(images) > 1
             else tuple(_original_image(image) for image in images)
         )
+        if self.collage.output_filter:
+            filtered = []
+            for part in prepared:
+                filtered.extend(
+                    await asyncio.to_thread(self.collage.output_filter, part)
+                )
+            prepared = tuple(filtered)
         self.diagnostics.extend(
             image.degradation_reason for image in prepared if image.degradation_reason
         )
