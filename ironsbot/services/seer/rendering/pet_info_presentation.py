@@ -12,6 +12,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, cast
 
 from PIL import Image
+from PIL.PngImagePlugin import PngImageFile
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -160,11 +161,11 @@ _SOULMARK_MARGIN = 2
 
 def _soulmark_uri(data: bytes) -> str:
     try:
-        with Image.open(BytesIO(data), formats=["PNG"]) as image:
+        with PngImageFile(BytesIO(data)) as image:
             if max(image.size) > _MAX_SOULMARK_EDGE:
                 return _data_uri(data)
             rgba = image.convert("RGBA")
-    except (OSError, ValueError, Image.DecompressionBombError):
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
         return _data_uri(data)
 
     # Threshold only the measuring mask. Retain soft edges in the original RGBA.
