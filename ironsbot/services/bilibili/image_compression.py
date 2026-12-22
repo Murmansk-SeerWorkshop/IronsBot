@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from PIL import Image, ImageOps
 
+from ironsbot.services.bilibili.gif_compression import byte_limit, render_dynamic_gif
 from ironsbot.services.messaging.image_collage import (
     ImageCollageError,
     PreparedImage,
@@ -56,14 +57,14 @@ def compress_dynamic(
     except ImageCollageError as error:
         if not part.originals:
             error.size_bytes = len(part.content or b"")
-            error.limit_bytes = (min(5, config.max_size_mib) * 1024**2)
+            error.limit_bytes = byte_limit(config)
             raise
         _LOGGER.warning(
             "Bilibili collage fallback: original_mib=%.2f collage_mib=%.2f "
             "limit_mib=%.2f reason=%s selection=originals",
             sum(map(len, part.originals)) / 1024**2,
             len(part.content or b"") / 1024**2,
-            (min(5, config.max_size_mib) * 1024**2) / 1024**2,
+            byte_limit(config) / 1024**2,
             error.diagnostic_code,
         )
         return tuple(
@@ -84,7 +85,7 @@ def _compress_one(
     data = part.content
     if data is None:
         raise ImageCollageError.download_failed()
-    limit = (min(5, config.max_size_mib) * 1024**2)
+    limit = byte_limit(config)
     if len(data) <= limit:
         _LOGGER.info(
             "Bilibili image: send_type=image original_bytes=%d "
@@ -101,7 +102,30 @@ def _compress_one(
                 error.width, error.height = source.size
                 raise error
             if getattr(source, "is_animated", False):
-                raise ImageCollageError.animated()
+                try:
+                    gif = render_dynamic_gif(config, (data,))
+                except ImageCollageError as error:
+                    _LOGGER.warning(
+                        "Bilibili GIF fallback: original_bytes=%d reason=%s "
+                        "previous=%s selection=static_first_frame",
+                        len(data),
+                        error.diagnostic_code,
+                        part.degradation_reason,
+                    )
+                    part = replace(
+                        part,
+                        degradation_reason="gif_first_frame:" + error.diagnostic_code,
+                    )
+                    source.seek(0)
+                else:
+                    return (
+                        replace(
+                            part,
+                            content=gif,
+                            content_type="image/gif",
+                            filename="dynamic.gif",
+                        ),
+                    )
             rgba = ImageOps.exif_transpose(source).convert("RGBA")
         rgb = Image.new("RGB", rgba.size, "white")
         rgb.paste(rgba, mask=rgba.getchannel("A"))

@@ -44,6 +44,7 @@ from ironsbot.services.bilibili.edit_monitor import BiliEditMonitor
 from ironsbot.services.bilibili.edit_rendering import BiliEditRenderer
 from ironsbot.services.bilibili.feed_shadow import FeedShadow
 from ironsbot.services.bilibili.feed_study import VerifiedFeed
+from ironsbot.services.bilibili.gif_compression import render_dynamic_gif
 from ironsbot.services.bilibili.http_stats import (
     BiliHttpStats,
     BiliRequestKind,
@@ -165,6 +166,11 @@ def build_bilibili_components(  # noqa: PLR0913 - explicit composition dependenc
             max_source_bytes=40 * 1024 * 1024
             if settings.bilibili.image_compression.enabled
             else image_collage.max_source_bytes,
+            render_animation=partial(
+                render_dynamic_gif, settings.bilibili.image_compression
+            )
+            if settings.bilibili.image_compression.enabled
+            else image_collage.render_animation,
             output_filter=partial(compress_dynamic, settings.bilibili.image_compression)
             if settings.bilibili.image_compression.enabled
             else None,

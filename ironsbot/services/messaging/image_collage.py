@@ -308,7 +308,9 @@ class ImageCollageService:
             )
         if avoid_growth:
             original_bytes = sum(len(part) for _, part in group)
-            use_originals = len(content) > original_bytes
+            use_originals = len(content) > original_bytes and not (
+                animated and self.output_filter
+            )
             _LOGGER.info(
                 "Image collage size: originals_mib=%.2f collage_mib=%.2f selection=%s",
                 original_bytes / (1024**2),
