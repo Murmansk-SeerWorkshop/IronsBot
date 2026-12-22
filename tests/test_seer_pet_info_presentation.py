@@ -733,6 +733,48 @@ def test_presenter_does_not_infer_partner_upgrade_from_descriptions() -> None:
     assert templates["upgraded_soulmarks"] == ()
 
 
+def test_partner_text_is_independent_of_soulmark_icons_and_kinds() -> None:
+    partner = PetPartnerSnapshot(
+        group_id=8,
+        name="霜月悬天",
+        cost_item=PetItemSnapshot(1722827, "契约徽章", 8),
+        before_description="<font color= #5de75a>基础魂印</>",
+        after_description="<font color= #ffd325>强化魂印</>\r\n血月、寒月",
+        skill=None,
+    )
+    snapshot = _snapshot(partner=partner)
+    assets = replace(
+        _assets(), soulmark_icons=((10, b"base"),), flash_icons=((20, b"upgrade"),)
+    )
+    template = Environment(
+        loader=FileSystemLoader([CUSTOM_PET_INFO_TEMPLATE_PATH, SHARED_TEMPLATE_PATH])
+    ).get_template("template.html.j2")
+    for marks in (
+        snapshot.soulmarks,
+        tuple(replace(sm, intensified=False) for sm in snapshot.soulmarks),
+        (),
+    ):
+        document = present_pet_info(replace(snapshot, soulmarks=marks), assets)
+        context = cast("Mapping[str, Any]", document.templates)
+        html = template.render(context)
+        for text in ("霜月悬天", "契约徽章", "基础魂印", "强化魂印", "血月、寒月"):
+            assert html.count(text) == 1
+        assert "&lt;font" not in html
+        assert "#ffd325" in html
+        for sm in context["soulmarks"]:
+            assert html.count(sm["icon"] or sm["flash_icon"]) == 1
+
+    for after in ("", "基础魂印"):
+        partial = replace(
+            partner, before_description="基础魂印", after_description=after
+        )
+        document = present_pet_info(_snapshot(partner=partial), assets)
+        html = template.render(document.templates)
+        assert html.count("基础魂印") == 1
+        if not after:
+            assert html.count("强化魂印") == 1
+
+
 def test_presenter_uses_published_soulmark_display_additions() -> None:
     snapshot = _snapshot()
     snapshot = PetInfoSnapshot(

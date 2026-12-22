@@ -98,5 +98,7 @@ class PartnerSkillDict(TypedDict):
 
 class PetPartnerDict(TypedDict):
     name: str
+    before_description: str
+    after_description: str
     cost_item: PartnerItemDict
     skill: PartnerSkillDict | None

@@ -12,6 +12,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, cast
 
 from PIL import Image
+from PIL.PngImagePlugin import PngImageFile
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -80,7 +81,7 @@ def present_pet_info(
             effect_colors,
         )
     )
-    partner = _partner_view(snapshot.partner, item_icons)
+    partner = _partner_view(snapshot.partner, item_icons, effect_colors)
     base_soulmarks, upgraded_soulmarks = _partition_soulmarks(
         soulmarks,
         snapshot.display.soulmark_display_kind_by_id,
@@ -160,11 +161,11 @@ _SOULMARK_MARGIN = 2
 
 def _soulmark_uri(data: bytes) -> str:
     try:
-        with Image.open(BytesIO(data), formats=["PNG"]) as image:
+        with PngImageFile(BytesIO(data)) as image:
             if max(image.size) > _MAX_SOULMARK_EDGE:
                 return _data_uri(data)
             rgba = image.convert("RGBA")
-    except (OSError, ValueError, Image.DecompressionBombError):
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
         return _data_uri(data)
 
     # Threshold only the measuring mask. Retain soft edges in the original RGBA.
@@ -393,9 +394,20 @@ def _soulmark_display_addition_views(
     ]
 
 
+def _partner_description(value: str, effect_colors: Mapping[str, str]) -> str:
+    value = re.sub(
+        r"<font color=\s*(#[0-9a-fA-F]{6})>", r"[color=\1]", value.strip()
+    ).replace("</>", "[/color]")
+    return format_analyze_description(
+        annotate_soulmark_boss_effects(value.replace("\r\n", "|").replace("\n", "|")),
+        effect_colors,
+    )
+
+
 def _partner_view(
     partner: PetPartnerSnapshot | None,
     icons: Mapping[int, bytes],
+    effect_colors: Mapping[str, str],
 ) -> PetPartnerDict | None:
     if partner is None:
         return None
@@ -412,6 +424,12 @@ def _partner_view(
         )
     return PetPartnerDict(
         name=partner.name,
+        before_description=_partner_description(
+            partner.before_description, effect_colors
+        ),
+        after_description=_partner_description(
+            partner.after_description, effect_colors
+        ),
         cost_item=_partner_item_view(partner.cost_item, icons),
         skill=skill,
     )
