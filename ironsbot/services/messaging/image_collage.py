@@ -34,6 +34,7 @@ class PreparedImage:
     content_type: str = "image/png"
     filename: str = "dynamic.png"
     degradation_reason: str | None = None
+    originals: tuple[bytes, ...] = ()
 
     def __post_init__(self) -> None:
         if (self.url is None) == (self.content is None):
@@ -46,6 +47,10 @@ class ImageCollageError(RuntimeError):
     """Raised when a complete collage cannot be produced safely."""
 
     retryable: bool = False
+    size_bytes: int | None = None
+    limit_bytes: int | None = None
+    width: int | None = None
+    height: int | None = None
 
     @property
     def diagnostic_code(self) -> str:
@@ -130,6 +135,7 @@ class ImageCollageService:
     max_output_side: int = DEFAULT_MAX_OUTPUT_SIDE
     max_output_pixels: int = DEFAULT_MAX_OUTPUT_PIXELS
     download_concurrency: int = DEFAULT_DOWNLOAD_CONCURRENCY
+    output_filter: Callable[[PreparedImage], tuple[PreparedImage, ...]] | None = None
 
     async def compose_urls(self, urls: Sequence[str]) -> bytes:
         normalized = tuple(url.strip() for url in urls if url.strip())
@@ -316,6 +322,9 @@ class ImageCollageService:
                 content=content,
                 content_type="image/gif" if animated else "image/png",
                 filename="dynamic.gif" if animated else "dynamic.png",
+                originals=tuple(data for _, data in group)
+                if self.output_filter
+                else (),
             ),
         )
 

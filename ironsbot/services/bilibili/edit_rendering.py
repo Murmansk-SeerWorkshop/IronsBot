@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import logging
@@ -15,7 +16,7 @@ from urllib.parse import urlsplit, urlunsplit
 from ironsbot.core.outbound import BinaryImagePart, OutboundMessage, TextPart
 from ironsbot.core.tasks import run_owned_blocking
 from ironsbot.core.time import TZ_CN
-from ironsbot.services.messaging.image_collage import ImageCollageError
+from ironsbot.services.messaging.image_collage import ImageCollageError, PreparedImage
 from ironsbot.services.seer.render_pipeline import RenderRequest
 
 from .edit_diff import media_changes, text_changes
@@ -81,7 +82,18 @@ class BiliEditRenderer:
             ),
         )
         return (
-            OutboundMessage((BinaryImagePart(result.image, "image/png", "edit.png"),))
+            OutboundMessage(
+                tuple(
+                    BinaryImagePart(p.content or b"", p.content_type, p.filename)
+                    for p in await asyncio.to_thread(
+                        self.collage.output_filter, PreparedImage(content=result.image)
+                    )
+                )
+            )
+            if result.image and self.collage.output_filter
+            else OutboundMessage(
+                (BinaryImagePart(result.image, "image/png", "edit.png"),)
+            )
             if result.image
             else OutboundMessage.from_text(
                 result.fallback_text, request_succeeded=False

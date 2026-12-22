@@ -454,7 +454,45 @@ class BiliLiveSocketConfig(BaseModel):
     )
 
 
+class BiliImageCompression(BaseModel):
+    model_config = ConfigDict(extra="forbid", validate_default=True)
+    enabled: bool = Field(
+        default_factory=lambda: default_value("bilibili.image_compression.enabled")
+    )
+    max_size_mib: int = Field(
+        default_factory=lambda: default_value(
+            "bilibili.image_compression.max_size_mib"
+        ),
+        ge=1,
+        le=32,
+    )
+    jpeg_quality: int = Field(
+        default_factory=lambda: default_value(
+            "bilibili.image_compression.jpeg_quality"
+        ),
+        ge=1,
+        le=100,
+    )
+    min_jpeg_quality: int = Field(
+        default_factory=lambda: default_value(
+            "bilibili.image_compression.min_jpeg_quality"
+        ),
+        ge=1,
+        le=100,
+    )
+
+    @model_validator(mode="after")
+    def check_quality(self) -> BiliImageCompression:
+        if self.min_jpeg_quality > self.jpeg_quality:
+            msg = "min_jpeg_quality exceeds jpeg_quality"
+            raise ValueError(msg)
+        return self
+
+
 class BiliConfig(BaseModel):
+    image_compression: BiliImageCompression = Field(
+        default_factory=BiliImageCompression
+    )
     model_config = ConfigDict(extra="forbid")
 
     accounts: dict[str, BiliAccountConfig] = Field(

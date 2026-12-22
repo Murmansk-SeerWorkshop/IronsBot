@@ -62,6 +62,12 @@ def test_empty_user_file_inherits_pre_migration_defaults(tmp_path: Path) -> None
         "comparison_start": None,
         "comparison_minutes": 30,
     }
+    bili["image_compression"] = {
+        "enabled": True,
+        "max_size_mib": 5,
+        "jpeg_quality": 95,
+        "min_jpeg_quality": 85,
+    }
     bili["live_socket"] = {
         "enabled": False,
         "heartbeat_seconds": 30,

@@ -49,6 +49,7 @@ from ironsbot.services.bilibili.http_stats import (
     BiliRequestKind,
     BiliRequestOutcome,
 )
+from ironsbot.services.bilibili.image_compression import compress_dynamic
 from ironsbot.services.bilibili.live import BiliLiveMonitor
 from ironsbot.services.bilibili.live_ws import run_live_sockets
 from ironsbot.services.bilibili.login import BilibiliLoginService
@@ -161,6 +162,12 @@ def build_bilibili_components(  # noqa: PLR0913 - explicit composition dependenc
         spawn=task_owner.create,
         image_collage=replace(
             image_collage,
+            max_source_bytes=40 * 1024 * 1024
+            if settings.bilibili.image_compression.enabled
+            else image_collage.max_source_bytes,
+            output_filter=partial(compress_dynamic, settings.bilibili.image_compression)
+            if settings.bilibili.image_compression.enabled
+            else None,
             fetch_image=partial(
                 fetch_collage_image, http_clients.bilibili, observe=observe_image
             ),

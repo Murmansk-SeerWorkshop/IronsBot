@@ -730,6 +730,13 @@ enabled = true
 
 [bilibili.category_subscriptions.accounts]
 
+[bilibili.image_compression]
+# 仅用于 B 站动态图片，按每张图片限制体积。
+enabled = true
+max_size_mib = 5
+jpeg_quality = 95
+min_jpeg_quality = 85
+
 [bilibili.detail_backoff]
 enabled = false
 cooldown_seconds = [

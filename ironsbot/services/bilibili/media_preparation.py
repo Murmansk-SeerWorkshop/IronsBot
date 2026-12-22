@@ -152,6 +152,25 @@ class _Preparation:
         self.diagnostics.extend(
             image.degradation_reason for image in prepared if image.degradation_reason
         )
+        if self.collage.output_filter:
+            filtered = []
+            for part in prepared:
+                outputs = await asyncio.to_thread(self.collage.output_filter, part)
+                filtered.extend(outputs)
+                self.diagnostics.extend(
+                    output.degradation_reason
+                    for output in outputs
+                    if output.degradation_reason
+                    and output.degradation_reason != part.degradation_reason
+                )
+            prepared = tuple(filtered)
+        _LOGGER.info(
+            "Bilibili media: dynamic=%s original_bytes=%d output_bytes=%d images=%d",
+            self.dynamic_id,
+            sum(map(len, images)),
+            sum(len(image.content or b"") for image in prepared),
+            len(prepared),
+        )
         message = (
             OutboundMessage(
                 tuple(
@@ -174,6 +193,7 @@ class _Preparation:
         return message
 
     async def run(self) -> OutboundMessage | None:
+        last_error: Exception | None = None
         while self.attempts < _MAX_ATTEMPTS:
             self.attempts, remaining = (
                 self.ledger.begin_media_preparation(self.dynamic_id, self.fingerprint)
@@ -189,6 +209,16 @@ class _Preparation:
             try:
                 return await asyncio.wait_for(self.attempt(), remaining)
             except (ImageCollageError, TimeoutError, ConnectionError) as error:
+                last_error = error
+                reason = (
+                    error.diagnostic_code
+                    if isinstance(error, ImageCollageError)
+                    else type(error).__name__
+                )
+                if not self.diagnostics or not self.diagnostics[-1].endswith(
+                    ":" + reason
+                ):
+                    self.diagnostics.append("prepare:" + reason)
                 retryable = (
                     isinstance(error, (TimeoutError, ConnectionError))
                     or error.retryable
@@ -208,7 +238,7 @@ class _Preparation:
                 self.record("failed")
                 raise _failure("frozen_source_unavailable") from error
         self.record("failed")
-        raise _failure("media_preparation_budget_exhausted")
+        raise _failure("media_preparation_budget_exhausted") from last_error
 
     async def run_owned(self) -> OutboundMessage | None:
         started = time.monotonic()
