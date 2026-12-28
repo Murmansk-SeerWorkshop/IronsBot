@@ -59,6 +59,18 @@ RUN --network=none set -eu; \
     find "$site_packages" -maxdepth 1 -type f -name '_brotli*.so' \
         -exec strip --strip-debug {} +
 
+# CVE-2026-137940: exclude the unused ImageMath engine before copying the
+# runtime tree. Keep the original Pillow version and metadata visible to audits.
+RUN --network=none python - <<'PY'
+from pathlib import Path
+for site in Path("/runtime-install/lib").glob("python*/site-packages"):
+    if (site / "pillow-13.0.0.dist-info").is_dir():
+        pil = site / "PIL"
+        engine, = pil.glob("_imagingmath*.so")
+        engine.unlink()
+        (pil / "ImageMath.py").unlink()
+PY
+
 RUN python - <<'PY'
 import io
 from pathlib import Path

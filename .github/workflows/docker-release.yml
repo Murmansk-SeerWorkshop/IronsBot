@@ -75,7 +75,13 @@ jobs:
                   # The local native core has no runtime dependencies; its source artifacts
                   # are separately checked against the committed SHA256 manifest during build.
                   python -m uv export --frozen --no-dev --no-emit-project --no-emit-package seerapi-models --no-emit-package ironsbot-litehtml-core "${extra_args[@]}" --format requirements.txt --output-file "$RUNNER_TEMP/ironsbot-runtime-requirements.txt" > /dev/null
-                  python -m uv tool run --python "$PYTHON_VERSION" --from pip-audit==2.10.1 pip-audit --requirement "$RUNNER_TEMP/ironsbot-runtime-requirements.txt" --require-hashes --disable-pip --strict --progress-spinner off --timeout 30 --format json --output "$RUNNER_TEMP/ironsbot-dependency-audit.json"
+                  report="$RUNNER_TEMP/ironsbot-dependency-audit.json"
+                  python -m uv tool run --python "$PYTHON_VERSION" --from pip-audit==2.10.1 pip-audit --requirement "$RUNNER_TEMP/ironsbot-runtime-requirements.txt" --require-hashes --disable-pip --strict --progress-spinner off --timeout 30 --format json --output "$report" || {
+                      status=$?
+                      test "$status" = 1 || exit "$status"
+                      python3 scripts/check_pillow_exclusion.py "$report" || exit 1
+                      echo "::warning::CVE-2026-137940 requires verified removal of Pillow ImageMath from the candidate"
+                  }
 
             - name: Upload dependency audit evidence
               if: ${{ always() }}
@@ -174,6 +180,11 @@ jobs:
                       IRONSBOT_RUNTIME_EXTRA=${{ env.IRONSBOT_RUNTIME_EXTRA }}
                   cache-from: type=gha
                   cache-to: type=gha,mode=max
+
+            - name: Verify Pillow runtime exclusion before publication
+              shell: bash
+              run: |
+                  docker run --rm -i --network none --entrypoint python "ironsbot-ci:${GITHUB_SHA}" -B - < scripts/check_pillow_exclusion.py
 
             - name: Verify SeerAPI pair in Linux candidate
               shell: bash
