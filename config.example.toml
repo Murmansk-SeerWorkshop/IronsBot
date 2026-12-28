@@ -889,9 +889,11 @@ patterns = ["创作", "二创", "同人", "征稿", "投稿", "作品征集"]
 # feature is enabled; `at_user_ids` accepts user aliases or QQ IDs and only
 # applies to group delivery.
 # ZH: 定时文本推送默认同时面向私聊和群聊；feature 在用户/群策略中启用后才会投递。
-# Like command actions, a schedule's feature is registered from TOML and may
-# be referenced by bundles and target policies.
-# 与命令动作相同，定时动作的 feature 会从 TOML 注册，可被组合和目标策略引用。
+# Default feature: text_push for scheduled sends, text for commands and keywords.
+# Custom schedule permissions are independent of text_push and message.
+# 省略 feature：定时发送使用 text_push，指令和关键词回复使用 text。
+# 自定义定时权限不会自动加入 text_push 或 message；可单独授权或加入自定义组合。
+# 显式 feature 同时适用于本条消息的手动和定时触发。subscription_id 仅指定订阅键。
 # `subscription_id` optionally pins the persistent subscription key independently of id.
 # `id` 必填且全局唯一；subscription_id 默认使用 id。迁移时保留原订阅标识以延续 TD 和时间覆盖。
 # `name` is shown in TD/unsubscribe menus; if omitted, the first message line is used.
@@ -905,6 +907,35 @@ patterns = ["创作", "二创", "同人", "征稿", "投稿", "作品征集"]
 # "text"` permits text-only delivery if an official group member cannot be
 # resolved; otherwise the existing skip behavior applies.
 # Add each task with `[[messaging.messages]]`; omit this table when no task is needed.
+
+# ZH: 定时消息（北京时间）。在同一条 [[messaging.messages]] 中填写 time，
+# 以下日期选择方式互斥：省略为每天；day_of_week = "fri" 为每周五；
+# date = "2026-12-31" 为单次；day = 15 为每月 15 日；day = "last" 为月末；
+# month = 12 和 day = 31 为每年 12 月 31 日。不存在的日期跳过。
+# EN: Use time alone for daily messages, or add a weekday, date, day or month/day.
+# ZH: 以下两个独立任务共用活动结束提醒订阅，无需新增 TD 开关。
+# EN: Both annual jobs follow the existing activity-ending subscription.
+# [[messaging.messages]]
+# id = "lexiang_coin_expiry_12"
+# name = "乐享币过期提醒"
+# enabled = true
+# feature = "seer_activity_push"
+# subscription_id = "seer_activity_push"
+# month = 12
+# day = 31
+# time = "12:00:00"
+# messages = ["⚠️【乐享币过期提醒】\n乐享币将于今天 23:59:59（北京时间）过期，请及时使用，以免造成损失。"]
+
+# [[messaging.messages]]
+# id = "lexiang_coin_expiry_22"
+# name = "乐享币过期提醒"
+# enabled = true
+# feature = "seer_activity_push"
+# subscription_id = "seer_activity_push"
+# month = 12
+# day = 31
+# time = "22:00:00"
+# messages = ["⚠️【乐享币过期提醒】\n乐享币将于今天 23:59:59（北京时间）过期，请及时使用，以免造成损失。"]
 
 [messaging.proactive_delivery]
 # Generic proactive fan-out policy shared by every push producer.

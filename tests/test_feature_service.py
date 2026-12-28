@@ -347,8 +347,18 @@ def test_command_features_join_relevant_builtin_bundles(bundle: str) -> None:
     assert feature_service.is_feature_allowed(_ACTOR, _group(123), "custom_reply")
 
 
-@pytest.mark.parametrize("bundle", ["all", "text_push", "message"])
-def test_schedule_features_join_relevant_builtin_bundles(bundle: str) -> None:
+@pytest.mark.parametrize(
+    ("bundle", "allowed"),
+    [
+        ("all", True),
+        ("custom_reminder", True),
+        ("text_push", False),
+        ("message", False),
+    ],
+)
+def test_custom_schedule_requires_its_own_permission(
+    bundle: str, *, allowed: bool
+) -> None:
     feature_service = build_feature_service(
         FeatureConfig(
             user_policy={"123": [bundle]},
@@ -358,10 +368,13 @@ def test_schedule_features_join_relevant_builtin_bundles(bundle: str) -> None:
         schedule_features=frozenset({"custom_reminder"}),
     )
 
-    assert feature_service.is_feature_allowed(
-        _actor(123),
-        _private(123),
-        "custom_reminder",
+    assert (
+        feature_service.is_feature_allowed(
+            _actor(123),
+            _private(123),
+            "custom_reminder",
+        )
+        is allowed
     )
 
 

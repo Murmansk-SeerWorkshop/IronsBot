@@ -112,14 +112,14 @@ def _schedule_time_options(
     eligible_conversations: EligibleConversations,
 ) -> list[PushTimeOption]:
     tasks = config.scheduled_actions
-    features = {task.feature for task in tasks if task.enabled}
+    features = {task.schedule_feature for task in tasks if task.enabled}
     eligible = eligible_conversations(conversation.kind, features)
 
     options: list[PushTimeOption] = []
     for index, task in enumerate(tasks, start=1):
-        if not task.enabled:
+        if not task.enabled or task.uses_activity_subscription:
             continue
-        if conversation not in eligible.get(task.feature, set()):
+        if conversation not in eligible.get(task.schedule_feature, set()):
             continue
 
         key = schedule_key(index, task)
@@ -140,7 +140,7 @@ def _schedule_time_options(
                     current_value=current_value,
                     overridden=override is not None,
                 ),
-                feature=task.feature,
+                feature=task.schedule_feature,
                 preference_type=CRON_TIME_PREFERENCE,
                 default_value=default_value,
                 current_value=current_value,

@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: MIT
 from __future__ import annotations
 
+import datetime as dt
 import re
 from string import Formatter
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import (
     BaseModel,
@@ -22,6 +23,7 @@ from ironsbot.config.qq_references import (  # noqa: TC001 - Pydantic resolves a
 from ironsbot.core.commands import (  # noqa: TC001 - Pydantic resolves aliases
     NormalizedStringList,
 )
+from ironsbot.core.features import Feature
 from ironsbot.core.messaging import SendpicBehaviorConfig
 from ironsbot.core.project_defaults import default_value
 from ironsbot.core.time import normalize_daily_time_with_seconds
@@ -56,6 +58,8 @@ PUSH_UNSUBSCRIBE_REQUIRED_ERROR = (
 MESSAGE_ID_DUPLICATE_ERROR = "消息 id 必须全局唯一"
 MESSAGE_TRIGGER_ERROR = "message requires commands, keywords or time"
 MESSAGE_SCHEDULE_FIELDS_ERROR = "schedule-only fields require time"
+CALENDAR_ERROR = "date、day_of_week、day 互斥，month 必须搭配数字 day"
+DATE_ERROR = "date 必须为 YYYY-MM-DD 格式的有效日期"
 MESSAGE_MATCH_MODE_ERROR = "match_mode requires keywords"
 MESSAGE_SUBSCRIPTION_ERROR = "subscription_id must be a stable message identifier"
 MESSAGE_SUBSCRIPTION_DUPLICATE_ERROR = (
@@ -253,6 +257,16 @@ class CommandCooldownConfig(BaseModel):
 class MessageAction(BaseModel):
     model_config = ConfigDict(extra="forbid", validate_default=True)
 
+    @property
+    def schedule_feature(self) -> str:
+        if "feature" not in self.model_fields_set:
+            return Feature.TEXT_PUSH.value
+        return self.feature
+
+    @property
+    def uses_activity_subscription(self) -> bool:
+        return self.feature == self.subscription_id == "seer_activity_push"
+
     id: str = default_value("templates.MessageAction.id")
     name: str = default_value("templates.MessageAction.name")
     enabled: bool = default_value("templates.MessageAction.enabled")
@@ -275,6 +289,9 @@ class MessageAction(BaseModel):
     )
     time: str = default_value("templates.MessageAction.time")
     day_of_week: str | None = None
+    date: str | None = None
+    day: Annotated[int, Field(strict=True, ge=1, le=31)] | Literal["last"] | None = None
+    month: int | None = Field(default=None, strict=True, ge=1, le=12)
     subscription_id: str = default_value("templates.MessageAction.subscription_id")
     renderer: str = default_value("templates.MessageAction.renderer")
     renderer_parameters: dict[str, str] = Field(
@@ -289,6 +306,34 @@ class MessageAction(BaseModel):
         "templates.MessageAction.mention_fallback_name"
     )
 
+    @field_validator("date")
+    @classmethod
+    def validate_date(cls, value: str | None) -> str | None:
+        if value is not None and not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+            raise ValueError(DATE_ERROR)
+        if value is not None:
+            dt.date.fromisoformat(value)
+        return value
+
+    @model_validator(mode="after")
+    def validate_calendar(self) -> Self:
+        selectors = (self.date, self.day_of_week, self.day)
+        if sum(item is not None for item in selectors) > 1:
+            raise ValueError(CALENDAR_ERROR)
+        if self.month is not None and not isinstance(self.day, int):
+            raise ValueError(CALENDAR_ERROR)
+        return self
+
+    @property
+    def calendar_label(self) -> str | None:
+        if self.date:
+            return f"单次 {self.date}"
+        if self.month:
+            return f"每年{self.month}月{self.day}日"
+        if self.day == "last":
+            return "每月最后一天"
+        return f"每月{self.day}日" if self.day else None
+
     @field_validator("time")
     @classmethod
     def normalize_time(cls, value: str) -> str:
@@ -297,6 +342,16 @@ class MessageAction(BaseModel):
         return normalize_daily_time_with_seconds(
             value, error_message=SCHEDULE_TIME_ERROR
         )
+
+    @model_validator(mode="after")
+    def default_schedule_feature(self) -> Self:
+        if (
+            self.time
+            and not (self.commands or self.keywords)
+            and "feature" not in self.model_fields_set
+        ):
+            self.feature = Feature.TEXT_PUSH.value
+        return self
 
     @model_validator(mode="after")
     def validate_triggers(self) -> Self:
@@ -311,6 +366,9 @@ class MessageAction(BaseModel):
         schedule_fields = {
             "target_groups",
             "day_of_week",
+            "date",
+            "month",
+            "day",
             "subscription_id",
             "renderer",
             "renderer_parameters",
@@ -606,7 +664,12 @@ class MessageConfig(BaseModel):
 
     @property
     def schedule_feature_keys(self) -> frozenset[str]:
-        return frozenset(action.feature for action in self.scheduled_actions)
+        # Reusing an activity subscription must not grant it via text_push.
+        return frozenset(
+            action.schedule_feature
+            for action in self.scheduled_actions
+            if not action.uses_activity_subscription
+        )
 
     @property
     def command_actions(self) -> tuple[MessageAction, ...]:
@@ -630,11 +693,18 @@ class MessageConfig(BaseModel):
             seen.add(task.id)
         if duplicates:
             raise DuplicateMessageIdError.from_ids(duplicates)
-        subscriptions = [
-            task.subscription_id or task.id for task in self.scheduled_actions
-        ]
-        if len(subscriptions) != len(set(subscriptions)):
-            raise ValueError(MESSAGE_SUBSCRIPTION_DUPLICATE_ERROR)
+        subscriptions = (
+            {"seer_activity_push"}
+            if any(task.uses_activity_subscription for task in self.scheduled_actions)
+            else set()
+        )
+        for task in self.scheduled_actions:
+            if task.uses_activity_subscription:
+                continue
+            key = task.subscription_id or task.id
+            if key in subscriptions:
+                raise ValueError(MESSAGE_SUBSCRIPTION_DUPLICATE_ERROR)
+            subscriptions.add(key)
 
         self.variables, expanded = expand_message_variables(
             self.variables, [action.messages for action in self.messages]

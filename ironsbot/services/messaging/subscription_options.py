@@ -63,7 +63,7 @@ def schedule_label(
     return timed_subscription_label(
         name,
         effective_time or task.time,
-        day_of_week=task.day_of_week,
+        day_of_week=getattr(task, "calendar_label", None) or task.day_of_week,
     )
 
 
@@ -106,8 +106,9 @@ def _schedule_display_name_from_feature(
         "text_push": "定时文本推送",
         "web_activity": "游戏外活动推送",
     }
-    if task.feature in feature_names:
-        return feature_names[task.feature]
+    feature = getattr(task, "schedule_feature", task.feature)
+    if feature in feature_names:
+        return feature_names[feature]
     return task.id.strip() or f"scheduled message {index}"
 
 
@@ -122,10 +123,11 @@ def build_schedule_subscription_options(
     options: list[PushSubscriptionOption] = []
 
     for index, task in enumerate(tasks, start=1):
-        if not task.enabled:
+        if not task.enabled or getattr(task, "uses_activity_subscription", False):
             continue
+        feature = getattr(task, "schedule_feature", task.feature)
         if conversation not in eligible_conversations_for_feature.get(
-            task.feature,
+            feature,
             set(),
         ):
             continue
@@ -143,7 +145,7 @@ def build_schedule_subscription_options(
             PushSubscriptionOption(
                 key=key,
                 label=label,
-                feature=task.feature,
+                feature=feature,
                 unsubscribed=is_unsubscribed,
             )
         )

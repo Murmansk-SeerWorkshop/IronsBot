@@ -5,12 +5,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from ironsbot.core.outbound import MentionPart, OutboundMessage, TextPart
 from ironsbot.core.platform import Platform, reference_digest
+from ironsbot.core.time import TZ_CN, now
 from ironsbot.services.messaging.delivery_tasks import (
     DeliveryIntent,
     daily_delivery_expiry,
@@ -39,6 +39,11 @@ class ScheduledMessageOutboundSender:
     )
 
     async def send(self, delivery: ScheduledMessageDelivery) -> None:  # noqa: C901
+        planned = (delivery.scheduled_at or now()).astimezone(TZ_CN)
+        task_id = delivery.task_id or delivery.subscription_key
+        # persist_requests binds the routed target and position to this occurrence.
+        sequence = f"schedule:{task_id}:{planned.isoformat(timespec='seconds')}"
+        expires_at = daily_delivery_expiry(planned)
         sequences: dict[ConversationRef, list[OutboundMessage]] = {}
         for message in delivery.messages:
             seen: set[ConversationRef] = set()
@@ -104,15 +109,14 @@ class ScheduledMessageOutboundSender:
                         include_promotions=True,
                     )
                 return
-            sequence = uuid.uuid4().hex
             prepared = []
             for position, message in enumerate(messages):
                 request = ProactiveDeliveryRequest(
                     conversation,
                     message,
                     intent=DeliveryIntent(
-                        f"schedule:{delivery.subscription_key}:{sequence}:{position}",
-                        daily_delivery_expiry(),
+                        sequence,
+                        expires_at,
                         feature=delivery.feature,
                         sequence=sequence,
                         position=position,

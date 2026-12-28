@@ -266,8 +266,8 @@ def _built_in_bundles_with_message_features(
     message_features = safe_commands | safe_schedules
     bundles["all"] = bundles["all"] | message_features
     bundles["text"] = bundles["text"] | safe_commands
-    bundles["text_push"] = bundles["text_push"] | safe_schedules
-    bundles["message"] = bundles["message"] | message_features
+    # A custom schedule is opt-in, even for recipients of generic text pushes.
+    bundles["message"] = bundles["message"] | safe_commands
     return bundles
 
 

@@ -74,10 +74,11 @@ def messaging_command_contracts(
                     action.name,
                     action.time,
                     action.day_of_week,
+                    calendar_label=action.calendar_label,
                 ),
             ),
             description="按配置时间自动发送推送内容",
-            features_any=(action.feature,),
+            features_any=(action.schedule_feature,),
             interaction="automatic",
         )
         for action in config.scheduled_actions
@@ -135,9 +136,13 @@ def scheduled_message_command_label(
     name: str,
     time: str,
     day_of_week: str | None,
+    *,
+    calendar_label: str | None = None,
 ) -> str:
     """Format a configured schedule as a help-only automatic action label."""
 
     title = name or "定时推送"
     timing = f"每天 {time}" if day_of_week is None else f"每周 {day_of_week} {time}"
+    if calendar_label:
+        timing = f"{calendar_label} {time}"
     return f"{title}（{timing}）"

@@ -67,6 +67,23 @@ def render_schedule_messages(
     return rendered
 
 
+def planned_schedule_time(
+    task: MessageAction,
+    key: str,
+    targets: tuple[ConversationRef, ...] | None,
+    store: PushSubscriptionRepository,
+) -> datetime:
+    # Override jobs address one conversation; shared activities keep their own slots.
+    value = task.time
+    if key != "seer_activity_push" and targets and len(targets) == 1:
+        override = store.get_time_preference(targets[0], key, CRON_TIME_PREFERENCE)
+        value = override or value
+    hour, minute, second = daily_time_parts_for_push(value)
+    return datetime.now(TZ_CN).replace(
+        hour=hour, minute=minute, second=second, microsecond=0
+    )
+
+
 async def send_private_schedule(
     task: MessageAction,
     index: int = 1,
@@ -83,9 +100,13 @@ async def send_private_schedule(
         return
     eligible = tuple(
         private_conversation_for_actor(actor)
-        for actor in messaging._features.private_actors_for_feature(task.feature)
+        for actor in messaging._features.private_actors_for_feature(
+            task.schedule_feature
+        )
     )
-    if target_conversations is None:
+    if target_conversations is None and task.uses_activity_subscription:
+        recipients = eligible
+    elif target_conversations is None:
         overrides = cron_override_conversations(
             messaging._store,
             "private",
@@ -109,8 +130,12 @@ async def send_private_schedule(
             group_conversations=(),
             group_mentions=(),
             action_name=f"private scheduled message {task.id or '<unnamed>'}",
+            task_id=task.id,
+            scheduled_at=planned_schedule_time(
+                task, schedule_key(index, task), target_conversations, messaging._store
+            ),
             subscription_key=schedule_key(index, task),
-            feature=task.feature,
+            feature=task.schedule_feature,
         )
     )
 
@@ -130,7 +155,9 @@ async def send_group_schedule(
     eligible = eligible_group_schedule_conversations(task, index, messaging=messaging)
     if task.target_groups and not eligible:
         return
-    if target_conversations is None:
+    if target_conversations is None and task.uses_activity_subscription:
+        recipients = eligible
+    elif target_conversations is None:
         overrides = cron_override_conversations(
             messaging._store,
             "group",
@@ -154,10 +181,14 @@ async def send_group_schedule(
             group_conversations=recipients,
             group_mentions=messaging.schedule_mentions(index),
             action_name=f"group scheduled message {task.id or '<unnamed>'}",
+            task_id=task.id,
+            scheduled_at=planned_schedule_time(
+                task, schedule_key(index, task), target_conversations, messaging._store
+            ),
             subscription_key=schedule_key(index, task),
             unresolved_mentions_as_text=task.unresolved_mentions == "text",
             mention_fallback_name=task.mention_fallback_name,
-            feature=task.feature,
+            feature=task.schedule_feature,
         )
     )
 
@@ -165,7 +196,9 @@ async def send_group_schedule(
 def eligible_group_schedule_conversations(
     task: MessageAction, index: int, *, messaging: MessagingService
 ) -> tuple[ConversationRef, ...]:
-    eligible = tuple(messaging._features.conversations_for_feature(task.feature))
+    eligible = tuple(
+        messaging._features.conversations_for_feature(task.schedule_feature)
+    )
     if task.target_groups:
         principals = messaging._features.principals
         targets = messaging._schedule_targets.groups_for(index)
@@ -255,7 +288,9 @@ def _register_private_schedule_overrides(
     key = schedule_key(index, task)
     eligible = {
         private_conversation_for_actor(actor)
-        for actor in messaging._features.private_actors_for_feature(task.feature)
+        for actor in messaging._features.private_actors_for_feature(
+            task.schedule_feature
+        )
     }
     for preference in messaging._store.all_time_preferences(
         conversation_kind="private",
@@ -279,9 +314,10 @@ def _register_private_schedule_overrides(
             job_id=schedule_override_job_id(
                 "private_schedule",
                 index,
-                key,
+                task.id,
                 preference.conversation,
             ),
+            timezone=TZ_CN,
             **trigger_kwargs,
         )
 
@@ -318,9 +354,10 @@ def _register_group_schedule_overrides(
             job_id=schedule_override_job_id(
                 "group_schedule",
                 index,
-                key,
+                task.id,
                 preference.conversation,
             ),
+            timezone=TZ_CN,
             **trigger_kwargs,
         )
 
@@ -339,8 +376,11 @@ def _register_schedule(
         "cron",
         kwargs={"task": task, "index": index},
         job_id=build_schedule_job_id("schedule", index, task.id),
+        timezone=TZ_CN,
         **build_schedule_trigger_kwargs(task),
     )
+    if task.uses_activity_subscription:
+        return
     _register_private_schedule_overrides(registry, index, task, messaging)
     _register_group_schedule_overrides(registry, index, task, messaging)
 

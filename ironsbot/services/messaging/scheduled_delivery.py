@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from ironsbot.core.platform import ActorRef, ConversationRef
 
 
@@ -23,6 +25,8 @@ class ScheduledMessageDelivery:
     unresolved_mentions_as_text: bool = False
     mention_fallback_name: str = ""
     feature: str = ""
+    task_id: str = ""
+    scheduled_at: datetime | None = None
 
 
 class ScheduledMessageSender(Protocol):

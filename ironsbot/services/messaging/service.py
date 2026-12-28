@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import logging
 import re
 from dataclasses import dataclass, field
@@ -532,7 +533,7 @@ class MessagingService:
         conversation: ConversationRef,
     ) -> list[PushSubscriptionOption]:
         tasks = self._config.scheduled_actions
-        features = {task.feature for task in tasks if task.enabled}
+        features = {task.schedule_feature for task in tasks if task.enabled}
         options = build_schedule_subscription_options(
             conversation=conversation,
             tasks=tasks,
@@ -615,6 +616,13 @@ def build_schedule_trigger_kwargs(task: ScheduledAction) -> dict[str, Any]:
     }
     if task.day_of_week:
         trigger_kwargs["day_of_week"] = task.day_of_week
+    elif date := getattr(task, "date", None):
+        once = dt.date.fromisoformat(date)
+        trigger_kwargs.update(year=once.year, month=once.month, day=once.day)
+    elif day := getattr(task, "day", None):
+        trigger_kwargs["day"] = day
+        if month := getattr(task, "month", None):
+            trigger_kwargs["month"] = month
     return trigger_kwargs
 
 

@@ -11,6 +11,7 @@ from ironsbot.core.time import TZ_CN, now
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from datetime import datetime
 
     from ironsbot.core.outbound import OutboundMessage, SendResult
     from ironsbot.core.platform import ConversationRef, Platform
@@ -32,8 +33,8 @@ class DeliveryIntent:
     caller_managed_retry: bool = False
 
 
-def daily_delivery_expiry() -> float:
-    current = now().astimezone(TZ_CN)
+def daily_delivery_expiry(scheduled_at: datetime | None = None) -> float:
+    current = (scheduled_at or now()).astimezone(TZ_CN)
     return (
         (current + timedelta(days=1))
         .replace(hour=0, minute=0, second=0, microsecond=0)
