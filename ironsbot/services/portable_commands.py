@@ -105,6 +105,7 @@ if TYPE_CHECKING:
     from ironsbot.core.inbound_claims import InboundMessageClaims
     from ironsbot.core.message_input import MessageInputContext
     from ironsbot.core.outbound import SendResult
+    from ironsbot.core.platform import Platform
     from ironsbot.core.plugin_install import PluginContributionCatalog
     from ironsbot.services.about import AboutService
     from ironsbot.services.activity.service import ActivityService
@@ -173,6 +174,7 @@ class PortableCommandRouter:
         identity_observer: SilentIdentityObservationService | None = None,
         union_identity: OfficialUnionIdentityService | None = None,
         inbound_claims: InboundMessageClaims | None = None,
+        session: Callable[[Platform, str], int | None] | None = None,
         query_sessions: PortableQuerySessions | None = None,
         resolved_target_commands: frozenset[str] = frozenset(),
     ) -> None:
@@ -210,7 +212,7 @@ class PortableCommandRouter:
             self._query_sessions, self._errors, identity_observer
         )
         self.ingress = CommandIngress(
-            self, self.delivery, identity_observer, union_identity
+            self, self.delivery, identity_observer, union_identity, session=session
         )
         if inbound_claims is not None:
             self.ingress = replace(self.ingress, claims=inbound_claims)
@@ -503,6 +505,7 @@ def build_portable_command_router(  # noqa: PLR0913 - composition dependencies
     identity_observer: SilentIdentityObservationService | None = None,
     union_identity: OfficialUnionIdentityService | None = None,
     inbound_claims: InboundMessageClaims | None = None,
+    command_session: Callable[[Platform, str], int | None] | None = None,
     ai_intent_actions: AiIntentActionExecutor | None = None,
     addressed_input_hints: AddressedInputHintService,
     admin_notices: AdminNoticeService | None = None,
@@ -758,6 +761,7 @@ def build_portable_command_router(  # noqa: PLR0913 - composition dependencies
         identity_observer=identity_observer,
         union_identity=union_identity,
         inbound_claims=inbound_claims,
+        session=command_session,
         identity_principals=identity_principals,
         query_sessions=sessions,
         resolved_target_commands=frozenset(

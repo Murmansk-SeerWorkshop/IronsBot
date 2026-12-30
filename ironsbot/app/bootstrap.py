@@ -101,6 +101,7 @@ def _install_router(application: Application) -> None:
         addressed_input_hints=application.resources.addressed_input_hints,
         admin_notices=application.resources.admin_notices,
         errors=application.resources.command_errors,
+        command_session=application.task_owner.command_session,
         team_resource=application.resources.team_resource,
         lucky_skin_window=application.resources.lucky_skin_window,
         activity=application.resources.activity,

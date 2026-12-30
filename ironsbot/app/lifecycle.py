@@ -8,7 +8,7 @@ from inspect import isawaitable
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from ironsbot.core.platform import BotAccountRef, Platform
-from ironsbot.core.tasks import drain_task
+from ironsbot.core.tasks import TaskOwnerClosedError, drain_task
 
 if TYPE_CHECKING:
     from collections.abc import Coroutine
@@ -29,12 +29,30 @@ _OWNER_CLOSED = "Application task owner is closed"
 
 @dataclass(slots=True)
 class TaskOwner:
+    accepting_messages: bool = field(default=True, init=False)
+    connections: dict[BotAccountRef, int | None] = field(
+        default_factory=dict, init=False
+    )
+    _generation: int = field(default=0, init=False)
     _closing: bool = field(default=False, init=False, repr=False)
     _closed: bool = field(default=False, init=False, repr=False)
     tasks: set[asyncio.Task[Any]] = field(default_factory=set)
     _draining: set[asyncio.Task[Any]] = field(
         default_factory=set, init=False, repr=False
     )
+
+    def command_session(self, platform: Platform, account_id: str) -> int | None:
+        if not self.accepting_messages:
+            return None
+        return (
+            self.connections.get(BotAccountRef(platform, account_id), 0)
+            if account_id
+            else 0
+        )
+
+    def connected(self, account: BotAccountRef) -> None:
+        self._generation += 1
+        self.connections[account] = self._generation
 
     def create(
         self,
@@ -51,7 +69,7 @@ class TaskOwner:
             self._closing and (not draining or asyncio.current_task() not in self.tasks)
         ):
             coroutine.close()
-            raise RuntimeError(_OWNER_CLOSED)
+            raise TaskOwnerClosedError(_OWNER_CLOSED)
         task = asyncio.create_task(coroutine, name=name)
         self.tasks.add(task)
         task.add_done_callback(self._finished)
@@ -90,6 +108,7 @@ class TaskOwner:
             self._draining.difference_update(tasks)
 
     async def close(self) -> None:
+        self.accepting_messages = False
         self._closing = True
         await self.cancel_all()
         self._closed = True
@@ -180,6 +199,7 @@ class ApplicationLifecycle:
                 )
 
     async def shutdown(self) -> None:
+        self.task_owner.accepting_messages = False
         self._stopping = True
         self._pending_connections.clear()
         # This coordinator cannot belong to the task owner it drains.
@@ -210,6 +230,8 @@ class ApplicationLifecycle:
         if not self._started:
             self._pending_connections[account] = True
             return
+        if self.task_owner.connections.get(account) is None:
+            self.task_owner.connected(account)
         self.connected_accounts.add(account)
         if (
             not self._first_bot_connected
@@ -224,6 +246,7 @@ class ApplicationLifecycle:
         await self._run_bot_hooks("bot_connect", self.bot_connect_hooks, account)
 
     async def bot_disconnect(self, account: BotAccountRef) -> None:
+        self.task_owner.connections[account] = None
         if self._stopping:
             return
         if not self._started:
@@ -238,7 +261,8 @@ class ApplicationLifecycle:
                 account,
             )
         finally:
-            self.connected_accounts.discard(account)
+            if self.task_owner.connections.get(account) is None:
+                self.connected_accounts.discard(account)
 
     @staticmethod
     async def _run_lifecycle_hooks(

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Literal
 from ironsbot.core.failure_text import safe_platform_message
 from ironsbot.core.message_input import MessageInputContext
 from ironsbot.core.outbound import OutboundMessage, SendResult
+from ironsbot.core.tasks import TaskOwnerClosedError
 from ironsbot.services.error_diagnostics import DiagnosticFormatter, ErrorDiagnostic
 from ironsbot.services.messaging.rate_limits import SlidingWindowRateLimiter
 from ironsbot.services.seer.data import DataUnavailableError
@@ -55,6 +56,8 @@ class CommandErrorReporter:
     async def reply(
         self, context: MessageInputContext, error: Exception
     ) -> OutboundMessage:
+        if isinstance(error, TaskOwnerClosedError):
+            raise error
         if isinstance(error, RenderFailureError):
             await self.report(context, error)
             return OutboundMessage.from_text(
@@ -75,6 +78,9 @@ class CommandErrorReporter:
         error: Exception | SendResult,
         stage: ExecutionFailureStage | Literal["operation", "notice"] = "operation",
     ) -> None:
+        if isinstance(error, TaskOwnerClosedError):
+            logger.info("Skipping command diagnostic during shutdown")
+            return
         receipt = error if isinstance(error, SendResult) else None
         frames = extract_tb(error.__traceback__) if isinstance(error, Exception) else []
         frame = frames[-1] if frames else None
@@ -183,8 +189,12 @@ class CommandErrorReporter:
                 diagnostic, notice, last_at=diagnostic.occurred_at.isoformat()
             )
             self._repeats[key] = window
-            if self.spawn is not None:
-                self.spawn(self._summarize(key, window))
+            await self._notify(key, window, notice)
+
+    async def _notify(
+        self, key: tuple[object, ...], window: _RepeatedError, notice: str
+    ) -> None:
+        if self.admin_notices is not None and self._schedule_summary(key, window):
             try:
                 async with asyncio.timeout(_NOTICE_TIMEOUT_SECONDS):
                     await self.admin_notices.send(
@@ -197,6 +207,20 @@ class CommandErrorReporter:
                     "Command failure notice failed: error_type=%s",
                     type(notice_error).__name__,
                 )
+
+    def _schedule_summary(
+        self, key: tuple[object, ...], window: _RepeatedError
+    ) -> bool:
+        if self.spawn is None:
+            return True
+        summary = self._summarize(key, window)
+        try:
+            self.spawn(summary)
+        except TaskOwnerClosedError:
+            summary.close()
+            self._repeats.pop(key, None)
+            return False
+        return True
 
     async def _summarize(self, key: tuple[object, ...], window: _RepeatedError) -> None:
         await self.sleep(_NOTICE_WINDOW_SECONDS)

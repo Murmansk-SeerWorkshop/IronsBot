@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from ironsbot.app.lifecycle import ApplicationLifecycle
 from ironsbot.config.models.messaging import (
     CommandCooldownConfig,
     CommandCooldownWindowConfig,
@@ -18,12 +19,14 @@ from ironsbot.core.feature_policy import FeatureService
 from ironsbot.core.message_input import MessageInputContext
 from ironsbot.core.outbound import (
     DeliveryFailureKind,
+    ExecutionIdentity,
     OutboundMessage,
     SendResult,
     TextPart,
 )
 from ironsbot.core.platform import (
     ActorRef,
+    BotAccountRef,
     ConversationRef,
     IncomingMessageRef,
     Platform,
@@ -699,8 +702,7 @@ async def test_input_failures_use_shared_admin_policy_without_starting_business(
     runtime.requests.finish.assert_not_called()
     runtime.cooldown.finish.assert_not_called()
     runtime.sender.send_admin_notice.assert_awaited_once()
-    send.assert_awaited_once()
-    assert COMMAND_FAILED_MESSAGE in str(send.await_args_list[0].args[0].parts)
+    send.assert_not_awaited()
     assert "private-input-detail" not in caplog.text
 
 
@@ -724,8 +726,73 @@ async def test_identity_preparation_failure_never_executes_business(stage: str) 
     runtime.requests.finish.assert_not_called()
     runtime.cooldown.finish.assert_not_called()
     runtime.sender.send_admin_notice.assert_awaited_once()
+    if stage == "claimed":
+        send.assert_awaited_once()
+        assert COMMAND_FAILED_MESSAGE in str(send.await_args_list[0].args[0].parts)
+    else:
+        send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform", list(Platform))
+async def test_disconnect_invalidates_pending_reply_but_not_new_commands(
+    platform: Platform,
+) -> None:
+    lifecycle = ApplicationLifecycle()
+    await lifecycle.startup()
+    account = BotAccountRef(platform, "bot")
+    await lifecycle.bot_connect(account)
+    runtime = _runtime(platform, "dispatch", RuntimeError("business"))
+    context = replace(
+        runtime.context, execution_identity=ExecutionIdentity(platform, "bot")
+    )
+    ingress = replace(
+        runtime.router.ingress, session=lifecycle.task_owner.command_session
+    )
+    send = AsyncMock(return_value=SendResult(delivered=True, message_id="reply"))
+
+    async def reconnect() -> None:
+        await lifecycle.bot_disconnect(account)
+        assert await ingress.handle(context, send)
+        await lifecycle.bot_connect(account)
+
+    async def interrupt(*_args: Any, **_kwargs: Any) -> AdminNoticeSendSummary:
+        await reconnect()
+        return AdminNoticeSendSummary((), ())
+
+    runtime.sender.send_admin_notice.side_effect = interrupt
+    assert await ingress.handle(context, send)
+    runtime.sender.send_admin_notice.assert_awaited_once()
+    send.assert_not_awaited()
+    fresh = replace(context, message=replace(context.message, message_id="fresh"))
+    assert await ingress.handle(fresh, send)
     send.assert_awaited_once()
-    assert COMMAND_FAILED_MESSAGE in str(send.await_args_list[0].args[0].parts)
+    await lifecycle.shutdown()
+    assert await ingress.handle(
+        replace(context, message=replace(context.message, message_id="late")), send
+    )
+    send.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_closed_owner_during_input_and_error_aggregation_is_silent() -> None:
+    lifecycle = ApplicationLifecycle()
+    await lifecycle.shutdown()
+    runtime = _runtime(Platform.QQ_OFFICIAL, "dispatch", RuntimeError("unused"))
+    ingress = runtime.router.ingress
+    reporter = ingress.delivery.errors
+    reporter.spawn = lambda work: lifecycle.task_owner.create(work, name="summary")
+    await reporter.report(runtime.context, RuntimeError("input"))
+    runtime.sender.send_admin_notice.assert_not_awaited()
+
+    async def closed_claim(*_args: Any) -> None:
+        lifecycle.task_owner.create(asyncio.sleep(0), name="claim")
+
+    send = AsyncMock()
+    ingress = replace(ingress, claims=Mock(claim=AsyncMock(side_effect=closed_claim)))
+    assert await ingress.handle(runtime.context, send)
+    send.assert_not_awaited()
+    runtime.side_effect.assert_not_called()
 
 
 @pytest.mark.asyncio

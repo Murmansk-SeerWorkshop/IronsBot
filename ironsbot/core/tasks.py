@@ -14,6 +14,10 @@ if TYPE_CHECKING:
 T = TypeVar("T")
 
 
+class TaskOwnerClosedError(RuntimeError):
+    """Application shutdown has stopped admission of new tasks."""
+
+
 @dataclass(frozen=True, slots=True)
 class OperationDeadline:
     """Share one monotonic budget across sequential and concurrent stages."""

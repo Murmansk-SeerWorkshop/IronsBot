@@ -9,7 +9,9 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 from ironsbot.core.inbound_claims import InboundMessageKey
+from ironsbot.core.outbound import DeliveryFailureKind, SendResult
 from ironsbot.core.platform import Platform, reference_digest
+from ironsbot.core.tasks import TaskOwnerClosedError
 from ironsbot.services.inbound_claims import MemoryInboundMessageClaims
 from ironsbot.services.portable_reply import PortableReply
 from ironsbot.services.seer.rank_list_parsing import parse_rank_player_target_command
@@ -19,7 +21,7 @@ if TYPE_CHECKING:
 
     from ironsbot.core.inbound_claims import InboundMessageClaims
     from ironsbot.core.message_input import MessageInputContext
-    from ironsbot.core.outbound import OutboundMessage, SendResult
+    from ironsbot.core.outbound import OutboundMessage
     from ironsbot.services.command_delivery import CommandReplyDelivery
     from ironsbot.services.identity_observation import SilentIdentityObservationService
     from ironsbot.services.official_union_identity import OfficialUnionIdentityService
@@ -36,6 +38,7 @@ class CommandIngress:
     identity_observer: SilentIdentityObservationService | None = None
     union_identity: OfficialUnionIdentityService | None = None
     claims: InboundMessageClaims = field(default_factory=MemoryInboundMessageClaims)
+    session: Callable[[Platform, str], int | None] | None = None
 
     async def handle(
         self,
@@ -48,9 +51,46 @@ class CommandIngress:
         """Return whether input was claimed, independently of delivery success."""
         if context.mentions_everyone:
             return False
+        session = self.session
+        account = context.message.platform, context.request_bot_id
+        generation = session(*account) if session else 0
+        if generation is None:
+            return True
+
+        def current() -> bool:
+            return session is None or session(*account) == generation
+
+        async def current_send(message: OutboundMessage) -> SendResult:
+            if not current():
+                return SendResult(
+                    delivered=False,
+                    attempted=False,
+                    error_code="connection_changed",
+                    failure_kind=DeliveryFailureKind.TRANSPORT_UNAVAILABLE,
+                )
+            return await send(message)
+
         try:
-            if self.router.is_blocked(context) or not await self._claim_delivery(
-                context
+            return await self._route(context, current_send, allows, on_sent, current)
+        except TaskOwnerClosedError:
+            logger.info(
+                "Command stopped during shutdown: message_ref=%s",
+                reference_digest(context.message.message_id),
+            )
+            return True
+
+    async def _route(
+        self,
+        context: MessageInputContext,
+        send: Callable[[OutboundMessage], Awaitable[SendResult]],
+        allows: Callable[[MessageInputContext], bool] | None,
+        on_sent: Callable[[DeliveryStage, SendResult], None] | None,
+        current: Callable[[], bool],
+    ) -> bool:
+        recognized = False
+        try:
+            if self.router.is_blocked(context) or not await self.claims.claim(
+                InboundMessageKey.from_context(context)
             ):
                 return True
             context = await self._prepare(context)
@@ -77,19 +117,16 @@ class CommandIngress:
             )
             if not recognized:
                 return False
-            if (
-                self.identity_observer is not None
-                and context.message.platform is Platform.QQ_OFFICIAL
-                and not context.mentions_bot
-            ):
-                await self.identity_observer.observe_official_message(
-                    context.message, explicitly_addressed=False
-                )
+            await self._observe_recognized(context)
         except Exception as error:  # noqa: BLE001 - shared input failure boundary
+            if not recognized:
+                await self.delivery.errors.report(context, error)
+                return True
             reply = PortableReply(await self.delivery.errors.reply(context, error))
             await self.delivery.deliver(context, reply, send, on_sent=on_sent)
         else:
-            await self._execute_recognized(context, send, on_sent=on_sent)
+            if current():
+                await self._execute_recognized(context, send, on_sent=on_sent)
         return True
 
     async def _execute_recognized(
@@ -113,12 +150,15 @@ class CommandIngress:
                 reference_digest(context.message.message_id),
             )
 
-    async def _claim_delivery(self, context: MessageInputContext) -> bool:
-        try:
-            return await self.claims.claim(InboundMessageKey.from_context(context))
-        except Exception as error:  # noqa: BLE001 - fail closed without replying to arbitrary input
-            await self.delivery.errors.report(context, error)
-            return False
+    async def _observe_recognized(self, context: MessageInputContext) -> None:
+        if (
+            self.identity_observer is not None
+            and context.message.platform is Platform.QQ_OFFICIAL
+            and not context.mentions_bot
+        ):
+            await self.identity_observer.observe_official_message(
+                context.message, explicitly_addressed=False
+            )
 
     async def _prepare(self, context: MessageInputContext) -> MessageInputContext:
         incoming = context.message
