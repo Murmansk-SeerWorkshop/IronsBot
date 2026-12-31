@@ -326,8 +326,6 @@ def _soulmark_views(
     ):
         icon = icons.get(soulmark.id)
         icon_png = unity_icons.get(soulmark.id)
-        if icon_png is None and icon is not None:
-            icon_png = icon.png
         result.append(
             SoulmarkDict(
                 id=soulmark.id,

@@ -37,6 +37,7 @@ ImageKind = Literal[
     "pet_head",
     "sign_buff",
     "soulmark_icon",
+    "flash_soulmark_icon",
     "suit",
     "title",
 ]
@@ -58,6 +59,7 @@ _PLACEHOLDER_SIZES: dict[ImageKind, int] = {
     "pet_head": 160,
     "sign_buff": 96,
     "soulmark_icon": 96,
+    "flash_soulmark_icon": 96,
     "suit": 160,
     "title": 160,
 }
@@ -235,6 +237,9 @@ class PreparedImageRequest:
     fallback: Callable[[], bytes] | None = None
     flight_policy: str = ""
     scheduled: Callable[[AssetAdmission], Awaitable[bytes]] | None = None
+    # Resolve independently released assets before looking up either cache.
+    resolve: Callable[[], Awaitable[PreparedImageRequest]] | None = None
+    sha256: str | None = None
 
 
 class SeerImageRequestSource(Protocol):

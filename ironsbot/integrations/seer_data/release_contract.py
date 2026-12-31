@@ -58,9 +58,7 @@ _REQUIRED_COLUMNS: dict[str, frozenset[str]] = {
     "pet_soulmark_display": frozenset(
         {"pet_id", "soulmark_id", "display_order", "display_kind"}
     ),
-    "soulmark_icon": frozenset(
-        {"pet_id", "soulmark_id", "icon_id", "icon_png", "icon_png_content_type"}
-    ),
+    "soulmark_icon": frozenset({"pet_id", "soulmark_id", "icon_id"}),
     "pet_soulmark_display_addition": frozenset(
         {
             "pet_id",

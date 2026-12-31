@@ -166,12 +166,9 @@ class PetSpecialEffectView:
 
 @dataclass(frozen=True, slots=True)
 class SoulmarkIconAsset:
-    """Legacy selected PNG or independently published Flash and Unity PNGs."""
+    """Both clients resolve this ID independently of the database release."""
 
     icon_id: int
-    png: bytes | None
-    content_type: str
-    client_pngs: tuple[bytes | None, bytes | None] | None = None
 
 
 @dataclass(frozen=True, slots=True)

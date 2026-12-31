@@ -117,7 +117,7 @@ _CNB_INVALID_LFS_URL_MESSAGE = "CNB 立绘 LFS 下载地址无效"
 _CNB_INVALID_LFS_HOST_MESSAGE = "CNB 立绘 LFS 下载域名无效"
 _CNB_LFS_CHECKSUM_MESSAGE = "CNB 立绘 LFS 校验失败"
 _CNB_BLOB_MISMATCH_MESSAGE = "CNB 素材与当前发布版本不一致"
-_PUBLISHED_BLOB_MISMATCH_MESSAGE = "立绘与发布 Git blob 不一致"
+_PUBLISHED_BLOB_MISMATCH_MESSAGE = "图片与发布 Git blob 不一致"
 _CNB_FALLBACK_PATHS: dict[ImageKind, tuple[str, str, str]] = {
     "battle_effect": (
         _CNB_SUIT_REPOSITORY,
@@ -202,6 +202,10 @@ class HttpSeerImageSource:
         *,
         fallback: bool,
     ) -> PreparedImageRequest:
+        if kind == "flash_soulmark_icon":
+            return self._clients.flash_manifest.prepare(
+                self._clients, key, fallback=fallback
+            )
         snapshot = self._asset_snapshot_getter()
         if snapshot is None:
             raise ImageSourceError("当前数据版本缺少已验证的渲染素材清单")
@@ -209,6 +213,8 @@ class HttpSeerImageSource:
         cnb_url = self._cnb_url_for(kind, key, snapshot)
         bounded = kind == "pet_body" and pet_info_portrait_fetch.get()
         identity = snapshot.cache_identity
+        if kind not in {"pet_body", "pet_head"}:
+            identity = f"verified-unity-v1:{identity}:{snapshot.package_version}"
         official = official_texture(kind, key)
         blob = (
             self._asset_blob_getter(kind, key, snapshot)
@@ -250,6 +256,9 @@ class HttpSeerImageSource:
         bounded: bool,
         blob: str | None,
     ) -> bytes:
+        # Resolve unpinned texture blobs only on cache misses, off the event loop.
+        if not blob and self._asset_blob_getter:
+            blob = await asyncio.to_thread(self._asset_blob_getter, kind, key, snapshot)
         # Charts and pools already fetch many small images in parallel batches.
         bulk_icon = kind in {"element_type", "pet_head"}
         timeout = _PET_INFO_SOURCE_TIMEOUT_SECONDS if bounded else None
@@ -343,8 +352,6 @@ class HttpSeerImageSource:
         blob: str | None,
     ) -> bytes:
         assert self._official
-        if not blob and self._asset_blob_getter:
-            blob = await asyncio.to_thread(self._asset_blob_getter, kind, key, snapshot)
         match = await asyncio.to_thread(
             self._official.resolve, kind, key, snapshot, blob
         )

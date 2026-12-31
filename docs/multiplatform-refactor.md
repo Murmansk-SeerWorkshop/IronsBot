@@ -950,7 +950,7 @@ TTL 设为零以验证再次下载。三类 HTTP 失败、恢复、严格精灵�
 - 精灵资料、属性克制、巅峰池、投票和精灵排行已经采用“快照/素材 ->
   presenter -> `RenderDocument` -> HTML port”的单向链路；纯 presenter 不得
   新增 SQLite、HTTP、文件读取或当前时间依赖。
-- 专属效果、魂印顺序和魂印 PNG 已由 SeerAPI 构建期事实提供。无法由原始包表达、
+- 专属效果、魂印顺序和魂印图标 ID 由 SeerAPI 构建期事实提供。无法由原始包表达、
   但需要展示的魂印必须写入 SeerAPI 的
   `pet_soulmark_display_addition`，并附带 `source`，不得在 IronsBot presenter
   中按精灵 ID 特判。
@@ -974,11 +974,21 @@ TTL 设为零以验证再次下载。三类 HTTP 失败、恢复、严格精灵�
   不满足“L3 命中零 SQL/HTTP/presenter”的目标。后续必须由发布数据的 revision 和素材
   manifest 生成 `RenderRequestKey`，先用该键查询 L3，再在 miss 路径以文档内容键做
   完整性校验。不得恢复只含精灵 ID/榜单参数、却没有发布数据和素材版本的快捷键。
-- SeerAPI 已为构建期嵌入 `soulmark_icon` 的全部 PNG 发布
-  `render_asset_manifest`：按 `(asset_kind, asset_key)` 唯一记录真实 PNG SHA-256、
-  `release_revision`、可用状态和来源，并发布顺序无关的 manifest revision。它不额外
-  下载素材，也不替代原有 SWF -> PNG 构建管线；消费端可以把这一类素材版本放入将来的
-  `RenderRequestKey`。
+- 魂印图片与数据库独立发布。`soulmark_icon` 正式列为 `soulmark_id, pet_id,
+  effect_id, icon_id, source, updated_at`。新旧库均按精灵和魂印查同一个正整数
+  `icon_id`，不读取旧 URL、状态或 BLOB，不以魂印 ID 或效果 ID 替代。
+- 双端与立绘共用 `HttpSeerImageSource` 和 `SeerAssetStore`。Unity 的
+  `soulmark_icon` 取 `effecticon/{icon_id}.png`，使用固定版本镜像或官方包。
+  有发布 blob 时核验；旧库没有该映射时，官方源只按指定版本索引的精确路径、
+  包大小和包哈希解析 Texture2D，排除同路径 Sprite。
+- Flash 的 `flash_soulmark_icon` 只读 `Murmansk-SeerWorkshop/seer-flash-assets`
+  的 main 根 `manifest.json`，优先 GitHub Raw，备用 jsDelivr。仅接受
+  `icons["307"].path == "effectIcon/307.png"` 这类同号路径，必须匹配 PNG
+  `sha256` 且可解码。`swf_sha256` 可为 null，不下载、转换 SWF。
+- 按需每 300 秒刷新 Flash 清单，断网可复用上次清单并在 15 秒后重试。
+  缓存按端、ID 和版本隔离，Flash 用 PNG 摘要作版本；新清单撤回后不读旧图。
+  左 Flash、右 Unity，不跨端补图；单端缺失用占位，双端缺失省略。
+  降级结果不写成图缓存，完整成图键包含双端图片摘要。
 - SeerAPI 现已为 `pet_head`、`pet_body`、`element_type`、`mintmark`、`item`、
   `sign_buff`、`suit`、`equip` 和 `title` 发布 remote asset manifest，并通过 v2
   metadata 将 repository/revision 固定给 consumer。IronsBot 只按该 revision 请求这些

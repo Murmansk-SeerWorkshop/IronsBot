@@ -528,7 +528,7 @@ def test_seer_database_ignores_runtime_schema_number(
         ("pet_special_effect", None),
         ("pet_special_effect", "display_in_pet_info"),
         ("pet_special_effect_source", "source_detail"),
-        ("soulmark_icon", "icon_png"),
+        ("soulmark_icon", "icon_id"),
         ("pet_soulmark_display_addition", "tags_json"),
     ],
 )

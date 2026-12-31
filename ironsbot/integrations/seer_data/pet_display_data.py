@@ -348,7 +348,7 @@ def _load_soulmark_icons(
     rows = session.execute(
         text(
             f"""
-            SELECT *
+            SELECT soulmark_id, icon_id
             FROM soulmark_icon
             WHERE pet_id = :pet_id
               AND soulmark_id IN ({placeholders})
@@ -360,21 +360,8 @@ def _load_soulmark_icons(
 
     result: dict[int, SoulmarkIconAsset] = {}
     for row in rows:
-        dual = "flash_icon_png" in row and "unity_icon_png" in row
-        raw_png = None if dual else row["icon_png"]
-        png = (
-            (raw_png.tobytes() if isinstance(raw_png, memoryview) else bytes(raw_png))
-            if raw_png is not None
-            else None
-        )
-        result[int(row["soulmark_id"])] = SoulmarkIconAsset(
-            icon_id=int(row["icon_id"]),
-            png=png,
-            content_type=str(row["icon_png_content_type"] or "image/png"),
-            client_pngs=(row["flash_icon_png"], row["unity_icon_png"])
-            if dual
-            else None,
-        )
+        if (icon_id := int(row["icon_id"] or 0)) > 0:
+            result[int(row["soulmark_id"])] = SoulmarkIconAsset(icon_id)
     return result
 
 

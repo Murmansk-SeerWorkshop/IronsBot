@@ -11,6 +11,7 @@ from hishel.httpx import AsyncCacheClient
 from httpx import AsyncClient
 
 from .asset_health import AssetHealth
+from .flash_assets import FlashManifest
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +45,7 @@ class HttpClients:
         default_factory=lambda: asyncio.Semaphore(14), init=False
     )
     seer_health: AssetHealth = field(default_factory=AssetHealth, init=False)
+    flash_manifest: FlashManifest = field(default_factory=FlashManifest, init=False)
     seer_blob_slots: asyncio.Semaphore = field(
         default_factory=lambda: asyncio.Semaphore(2), init=False
     )

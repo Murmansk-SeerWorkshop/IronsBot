@@ -171,14 +171,13 @@ class SeerAssetStore:
         fallback: bool,
     ) -> bytes:
         request = source.prepare(kind, key, fallback=fallback)
-        cache_key = _cache_key(
-            "prepared-image-v3-decoded",
-            request.identity,
-            kind,
-            key,
-        )
         started = time.monotonic()
         try:
+            if request.resolve:
+                request = await request.resolve()
+            cache_key = _cache_key(
+                "prepared-image-v3-decoded", request.identity, kind, key
+            )
             data, route = await self._get_or_fetch(cache_key, request, kind)
         except ImageSourceError:
             if request.fallback is None:
@@ -255,7 +254,11 @@ class SeerAssetStore:
         ticket: _Ticket,
     ) -> bytes:
         asset_stage("磁盘缓存读取")
-        if (asset := await asyncio.to_thread(self._disk.get, cache_key)) is not None:
+        asset = await asyncio.to_thread(self._disk.get, cache_key)
+        digest = ticket.request.sha256
+        if asset is not None and (
+            digest is None or hashlib.sha256(asset).hexdigest() == digest
+        ):
             if (progress := current_asset_progress()) is not None:
                 progress.source = "disk-cache"
             self._memory.put(cache_key, asset)

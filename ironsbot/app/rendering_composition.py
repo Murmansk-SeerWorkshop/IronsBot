@@ -22,6 +22,7 @@ from ironsbot.integrations.seer_data import SEER_DATA_RENDERERS_PATH
 from ironsbot.integrations.storage.render_cache import FileRenderCache
 from ironsbot.integrations.storage.render_cache_version import RenderCacheVersion
 from ironsbot.integrations.storage.seer_assets import build_seer_asset_store
+from ironsbot.integrations.storage.verified_file_cache import VerifiedFileCache
 from ironsbot.services.seer.image_failure_notice import report_render_asset_failures
 from ironsbot.services.seer.render_assets import RenderAssetSession
 from ironsbot.services.seer.render_coordinator import RenderCoordinator
@@ -168,6 +169,11 @@ def build_seer_rendering_components(
     """Build the single image source, rendered-image cache, and native gate."""
     spawn = task_owner.create
     http_clients.seer_health.spawn = spawn
+    manifests = VerifiedFileCache(
+        cache_paths.assets_dir() / "flash-index", 8 * 1024 * 1024
+    )
+    http_clients.flash_manifest.restore = partial(manifests.get, "flash-main-v1")
+    http_clients.flash_manifest.persist = partial(manifests.put, "flash-main-v1")
     official = OfficialSeerAssets(
         http_clients.origin,
         spawn=spawn,

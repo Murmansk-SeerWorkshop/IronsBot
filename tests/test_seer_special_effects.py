@@ -211,11 +211,10 @@ def test_published_effect_facts_keep_sarmon_links_and_prebuilt_icons() -> None:
         UPGRADED_SOULMARK_ID: "intensified",
     }
     icon = display.soulmark_icon_by_id[BASE_SOULMARK_ID]
-    assert (icon.icon_id, icon.png) == (SOULMARK_ICON_ID, b"published-png")
+    assert icon.icon_id == SOULMARK_ICON_ID
     assert display.soulmark_icon_by_id[UPGRADED_SOULMARK_ID].icon_id == (
         UPGRADED_ICON_ID
     )
-    assert display.soulmark_icon_by_id[UPGRADED_SOULMARK_ID].png is None
 
 
 def test_shared_child_keeps_each_parent_once_without_name_inference() -> None:

@@ -259,7 +259,7 @@ async def test_dual_soulmark_recovers_without_mirroring_legacy_png(
     png = _body_png()
     flash = pet_info_renderer._flip_pet_body(png)
     snapshot = _snapshot()
-    icon = SoulmarkIconAsset(42, png, "image/png", (flash, None))
+    icon = SoulmarkIconAsset(42)
     snapshot = replace(
         snapshot, display=replace(snapshot.display, soulmark_icons=((7, icon),))
     )
@@ -269,6 +269,9 @@ async def test_dual_soulmark_recovers_without_mirroring_legacy_png(
         online = False
 
         async def fetch(self, kind: str, key: str, *, fallback: bool) -> bytes:
+            if kind == "flash_soulmark_icon":
+                assert key == "42" and not fallback
+                return flash
             if kind == "soulmark_icon":
                 assert key == "42" and not fallback
                 if not self.online:
@@ -291,7 +294,7 @@ async def test_dual_soulmark_recovers_without_mirroring_legacy_png(
 
 
 @pytest.mark.asyncio
-async def test_soulmark_fallback_survives_shared_asset_session(
+async def test_soulmark_failure_degrades_shared_asset_session(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from ironsbot.services.seer.render_assets import RenderAssetSession
@@ -302,7 +305,7 @@ async def test_soulmark_fallback_survives_shared_asset_session(
         snapshot,
         display=replace(
             snapshot.display,
-            soulmark_icons=((7, SoulmarkIconAsset(2149, png, "image/png")),),
+            soulmark_icons=((7, SoulmarkIconAsset(2149)),),
         ),
     )
     monkeypatch.setattr(pet_info_renderer, "_load_gender_icon", lambda _: png)
@@ -316,8 +319,9 @@ async def test_soulmark_fallback_survives_shared_asset_session(
 
     images = RenderAssetSession(cast("Any", Images()), cast("Any", FakeCache()))
     assets, complete = await pet_info_renderer._load_assets(images, snapshot)
-    assert complete and images.complete and not images.failures
-    assert assets.soulmark_icons == ((7, png),)
+    assert not complete and not images.complete
+    assert ("soulmark_icon", "2149") in images.failures
+    assert assets.flash_icons == ((7, png),)
 
 
 @pytest.mark.asyncio
@@ -503,10 +507,10 @@ async def test_asset_failure_uses_placeholder_without_caching(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("flash_png", [b"flash", None])
-async def test_soulmark_icon_fallback_is_complete_and_cacheable(
+@pytest.mark.parametrize("failed", ["flash_soulmark_icon", "soulmark_icon"])
+async def test_soulmark_recovery_and_independent_replacement(
     monkeypatch: pytest.MonkeyPatch,
-    flash_png: bytes | None,
+    failed: str,
 ) -> None:
     data, cache = FakeData(), FakeCache()
     snapshot = _snapshot()
@@ -527,7 +531,7 @@ async def test_soulmark_icon_fallback_is_complete_and_cacheable(
         ),
         display=replace(
             snapshot.display,
-            soulmark_icons=((7, SoulmarkIconAsset(42, flash_png, "image/png")),),
+            soulmark_icons=((7, SoulmarkIconAsset(42)),),
         ),
     )
     monkeypatch.setattr(
@@ -537,16 +541,17 @@ async def test_soulmark_icon_fallback_is_complete_and_cacheable(
 
     class Images:
         def __init__(self) -> None:
-            self.unity_available = False
+            self.missing = failed
+            self.flash = _body_png()
             self.requests: list[tuple[object, object]] = []
 
         async def fetch(self, kind: object, key: object, *, fallback: bool) -> bytes:
             assert fallback is False
             self.requests.append((kind, key))
-            if kind == "soulmark_icon":
-                if not self.unity_available:
-                    raise ImageSourceError
-                return b"unity"
+            if kind == self.missing:
+                raise ImageSourceError
+            if kind == "flash_soulmark_icon":
+                return self.flash
             return _body_png()
 
     images = Images()
@@ -572,23 +577,17 @@ async def test_soulmark_icon_fallback_is_complete_and_cacheable(
 
     assert await render() == b"rendered"
     assert ("soulmark_icon", "42") in images.requests
-    fallback_icon = documents[-1]["soulmarks"][0]["icon"]
-    if flash_png is None:
-        assert fallback_icon.startswith("data:image/png;base64,")
-        assert reported and reported[0][:2] == ("soulmark_icon", "42")
-    else:
-        assert fallback_icon == "data:image/png;base64,Zmxhc2g="
-        assert not reported
-    assert bool(cache.values) is (flash_png is not None)
-
-    requests_before = len(images.requests)
+    assert ("flash_soulmark_icon", "42") in images.requests
+    assert reported and reported[0][:2] == (failed, "42")
+    assert not cache.values
+    images.missing = ""
     assert await render() == b"rendered"
-    if flash_png is not None:
-        assert len(images.requests) == requests_before
-
-    cache.values.clear()
-
-    images.unity_available = True
-    assert await render() == b"rendered"
-    assert documents[-1]["soulmarks"][0]["icon"] == ("data:image/png;base64,dW5pdHk=")
     assert cache.values
+    documents.clear()
+    assert await render() == b"rendered"
+    assert not documents
+    previous_keys = set(cache.values)
+    images.flash = pet_info_renderer._flip_pet_body(images.flash)
+    assert await render() == b"rendered"
+    assert documents
+    assert previous_keys < set(cache.values)

@@ -12,7 +12,39 @@ from PIL import Image
 
 from ironsbot.app.lifecycle import TaskOwner
 from ironsbot.integrations.http import official_seer_assets as assets
-from ironsbot.services.seer.images import ImageSourceError
+from ironsbot.services.seer.images import ImageSourceError, PublishedRenderAssetSnapshot
+
+
+@pytest.mark.asyncio
+async def test_soulmark_official_index_selects_texture_not_sprite(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    unity = pytest.importorskip("UnityPy")
+    snapshot = PublishedRenderAssetSnapshot(
+        {}, "release", frozenset(), package_version="20261230235853"
+    )
+    async with httpx.AsyncClient() as client:
+        source = assets.OfficialSeerAssets(client, spawn=TaskOwner().create)
+        match = source.resolve("soulmark_icon", "307", snapshot, None)
+        assert match
+        bundle, texture = match
+        assert bundle.version == snapshot.package_version and not bundle.name
+        assert source.resolve("soulmark_icon", "../307", snapshot, None) is None
+        assert source.resolve("soulmark_icon", "307", snapshot, "bad") is None
+    path = "assets/art/ui/assets/effecticon/307.png"
+    assert texture.path == path
+
+    class Texture2D:
+        image = Image.new("RGBA", (3, 2), "blue")
+
+    obj = SimpleNamespace(
+        type=SimpleNamespace(name="Texture2D"), deref_parse_as_object=Texture2D
+    )
+    sprite = SimpleNamespace(type=SimpleNamespace(name="Sprite"))
+    container = SimpleNamespace(items=lambda: [(path, sprite), (path, obj)])
+    monkeypatch.setattr(unity.classes, "Texture2D", Texture2D)
+    monkeypatch.setattr(unity, "load", lambda _: SimpleNamespace(container=container))
+    assert path in assets._decode(bytearray(), (texture,))
 
 
 def test_atlas_sprite_must_match_published_pixels(

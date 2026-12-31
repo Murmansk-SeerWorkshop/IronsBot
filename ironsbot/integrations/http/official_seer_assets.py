@@ -58,6 +58,7 @@ class Texture:
     blob: str
     size: tuple[int, int]
     rgba: str
+    package_only: bool = False
 
 
 # DefaultPackage 20261120150210. No mutable manifest or CDN data can add a row.
@@ -198,7 +199,11 @@ def _decode(data: bytearray, textures: tuple[Texture, ...]) -> dict[str, bytes]:
     for path, obj in UnityPy.load(bytes(data)).container.items():
         if (item := wanted.get(path.lower())) is None:
             continue
-        if obj.type.name not in {"Texture2D", "Sprite"}:
+        # effecticon publishes Texture2D, not the same-path Sprite subasset.
+        if obj.type.name not in {"Texture2D", "Sprite"} or (
+            path.lower().startswith("assets/art/ui/assets/effecticon/")
+            and obj.type.name != "Texture2D"
+        ):
             continue
         texture = obj.deref_parse_as_object()
         if not isinstance(texture, (Texture2D, Sprite)):
@@ -218,7 +223,8 @@ def _decode(data: bytearray, textures: tuple[Texture, ...]) -> dict[str, bytes]:
             png = output.getvalue()
             header = b"blob %d\0" % len(png)
             if (
-                item.rgba
+                item.package_only
+                or item.rgba
                 or hashlib.sha1(header + png, usedforsecurity=False).hexdigest()
                 == item.blob
             ):
@@ -263,6 +269,18 @@ class OfficialSeerAssets:
         snapshot: PublishedRenderAssetSnapshot,
         blob: str | None,
     ) -> tuple[Bundle, Texture] | None:
+        # Older releases have no Git blob for Unity soulmarks. Resolve only the
+        # exact ID in the versioned official index; _load verifies size and hash.
+        if (
+            kind == "soulmark_icon"
+            and blob is None
+            and re.fullmatch("[1-9][0-9]*", key)
+            and re.fullmatch("[0-9]{14}", snapshot.package_version)
+        ):
+            path = f"assets/art/ui/assets/effecticon/{key}.png"
+            return Bundle("", 0, "", snapshot.package_version), Texture(
+                path, "", (0, 0), "", package_only=True
+            )
         if not blob or not re.fullmatch("[0-9a-f]{40}", blob):
             return None
         version = snapshot.package_version
@@ -277,10 +295,13 @@ class OfficialSeerAssets:
         if not self._source or not re.fullmatch("[0-9]{14}", version):
             return None
         source = self._source(kind, key, snapshot)
-        if not source or not source.endswith("#blob:" + blob):
-            return None
-        path = source.partition(":")[2].partition("#")[0]
-        if not path.startswith("newseer/assets/") or not path.endswith(".png"):
+        path = (source or "").partition(":")[2].partition("#")[0]
+        if (
+            not source
+            or not source.endswith("#blob:" + blob)
+            or not path.startswith("newseer/assets/")
+            or not path.endswith(".png")
+        ):
             return None
         path = path.removeprefix("newseer/").lower()
         return self._resolve_source(snapshot, source, path, blob)
